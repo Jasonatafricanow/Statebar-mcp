@@ -1,31 +1,38 @@
 # Statebar MCP
 
+[![CI](https://github.com/Jasonatafricanow/Statebar-mcp/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/Jasonatafricanow/Statebar-mcp/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+![Python](https://img.shields.io/badge/python-%E2%89%A53.10-3776AB?logo=python&logoColor=white)
+![Interfaces](https://img.shields.io/badge/interfaces-MCP%20stdio%20%7C%20REST-555)
+
+**Current-state memory for agents: what the user is doing right now, decided by code, not by the model.**
+
+- **Models propose, a deterministic reconciler decides.** Extracted observations never write state directly, and assistant-authored text is never evidence of the user's state.
+- **Time the way people live it.** At 1 a.m. "tomorrow" still means the day after the coming sleep; plan windows and snapshot labels follow the user's sleep, not midnight.
+- **One store, two transports.** SQLite state with transition history and provenance, served over MCP stdio and REST.
+
+```bash
+pip install -e ".[dev,mcp]"
+statebar-mcp mcp                                 # MCP stdio
+statebar-mcp serve --host 127.0.0.1 --port 8765  # REST
+```
+
+---
+
 Statebar is a small Python service for short-lived user state.
 
 It accepts observations from conversation or interaction events, reconciles them against existing state, stores the result in SQLite, and exposes the current snapshot through MCP stdio or REST.
 
 ## Data flow
 
-```text
-user message / interaction event
-        |
-        v
-extract observations
-        |
-        v
-validate source + semantic time
-        |
-        v
-propose state changes
-        |
-        v
-deterministic reconciler
-        |
-        v
-SQLite state + transition history
-        |
-        v
-snapshot / context candidates
+```mermaid
+flowchart TB
+  U["user message / interaction event"] --> X["extract observations"]
+  X --> V["validate source + semantic time<br/>a mention is not an event"]
+  V --> P["propose state changes"]
+  P --> R["deterministic reconciler"]
+  R --> DB[("SQLite state +<br/>transition history")]
+  DB --> S["snapshot / context candidates"]
 ```
 
 Model/rule extraction does not write state directly.
