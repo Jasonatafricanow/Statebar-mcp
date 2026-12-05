@@ -6,26 +6,14 @@ It accepts observations from conversation or interaction events, reconciles them
 
 ## Data flow
 
-```text
-user message / interaction event
-        |
-        v
-extract observations
-        |
-        v
-validate source + semantic time
-        |
-        v
-propose state changes
-        |
-        v
-deterministic reconciler
-        |
-        v
-SQLite state + transition history
-        |
-        v
-snapshot / context candidates
+```mermaid
+flowchart TB
+  U["user message / interaction event"] --> X["extract observations"]
+  X --> V["validate source + semantic time<br/>a mention is not an event"]
+  V --> P["propose state changes"]
+  P --> R["deterministic reconciler"]
+  R --> DB[("SQLite state +<br/>transition history")]
+  DB --> S["snapshot / context candidates"]
 ```
 
 Model/rule extraction does not write state directly.
