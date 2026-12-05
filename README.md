@@ -23,6 +23,8 @@ Statebar is a small Python service for short-lived user state.
 
 It accepts observations from conversation or interaction events, reconciles them against existing state, stores the result in SQLite, and exposes the current snapshot through MCP stdio or REST.
 
+One-page architecture map (module dependencies, interface contracts, pitfalls already hit): [ARCHITECTURE.md](ARCHITECTURE.md).
+
 ## Data flow
 
 ```mermaid
