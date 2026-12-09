@@ -22,7 +22,9 @@ from .contract import TOOLS, Contract, ContractError
 logger = logging.getLogger(__name__)
 
 PROTOCOL_VERSION = "2024-11-05"
-SERVER_INFO = {"name": "statebar-mcp", "version": "0.1.0"}
+from .. import __version__
+
+SERVER_INFO = {"name": "statebar-mcp", "version": __version__}
 
 _CAPABILITIES = {"tools": {"listChanged": False}}
 

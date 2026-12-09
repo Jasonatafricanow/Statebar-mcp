@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [master]
+    branches: [master, main, "feat/**"]
     tags: ["v*"]
   pull_request:
   workflow_dispatch:
@@ -24,3 +24,26 @@ jobs:
         run: pip install -e ".[dev,mcp]"
       - name: Run test suite
         run: python -m pytest -q
+
+  wheel-gate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Build wheel
+        run: |
+          python -m pip install --upgrade build
+          python -m build --wheel
+      - name: Clean Wheel Cold-Start Gate
+        run: |
+          set -euo pipefail
+          rm -rf /tmp/statebar-wheel-venv /tmp/statebar-empty /tmp/statebar_gate.db /tmp/statebar_health.json
+          python -m venv /tmp/statebar-wheel-venv
+          /tmp/statebar-wheel-venv/bin/pip install --no-deps dist/*.whl
+          mkdir -p /tmp/statebar-empty
+          cd /tmp/statebar-empty
+          /tmp/statebar-wheel-venv/bin/statebar-mcp --db /tmp/statebar_gate.db health > /tmp/statebar_health.json
+          cat /tmp/statebar_health.json
+          python -c 'import json; d = json.load(open("/tmp/statebar_health.json", encoding="utf-8")); assert d["status"] == "ok", d'

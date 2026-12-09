@@ -166,11 +166,30 @@ Example MCP configuration:
 
 ## Privacy / deployment
 
-The default store is local SQLite.
+The default store is local SQLite (`~/.statebar-mcp/user_state.db`, override with `DSH_USER_STATE_DB`).
 
 Optional LLM extraction is disabled unless configured. If enabled, raw user text is sent to the configured endpoint. Host-extracted observations need no extra endpoint: they come from the model the host already uses.
 
-REST defaults to loopback. Non-loopback binding requires an authentication token.
+REST defaults to loopback. Non-loopback binding requires an authentication token (`DSH_USER_STATE_SERVE_TOKEN`), which protects every endpoint including `/v1/health`.
+
+### Docker
+
+```bash
+docker build -t statebar-mcp:0.2.0 .
+docker run -d --name statebar-mcp \
+  -p 127.0.0.1:8765:8765 \
+  -v statebar-data:/var/lib/statebar \
+  -e DSH_USER_STATE_SERVE_TOKEN="replace-with-a-random-secret" \
+  statebar-mcp:0.2.0
+```
+
+- Runs as non-root user `statebar` (uid `10001`) with SQLite stored at `/var/lib/statebar/user_state.db`.
+- Includes an auth-aware `HEALTHCHECK` that reads `DSH_USER_STATE_SERVE_TOKEN` inside the container and bypasses proxy env vars when probing `http://127.0.0.1:${DSH_USER_STATE_SERVE_PORT:-8765}/v1/health`.
+- Override the default command to run MCP over stdio: `docker run -i --rm -v statebar-data:/var/lib/statebar statebar-mcp:0.2.0 mcp`.
+
+### Optional health webhook forwarding
+
+Set `STATEBAR_HEALTH_WEBHOOK_URL` and `STATEBAR_HEALTH_WEBHOOK_TOKEN` to forward sleep, dose, symptom, and workout records to a companion service (such as Nutrition Tracker MCP). `STATEBAR_HEALTH_SUBJECT` defaults to `default`. Outbound requests to loopback, RFC1918, `.local`, `host.docker.internal`, and single-label container service names automatically bypass `HTTP_PROXY`/`HTTPS_PROXY` and refuse HTTP redirects so bearer tokens cannot leak.
 
 ## Bounded completeness
 

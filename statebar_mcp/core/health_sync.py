@@ -9,7 +9,7 @@ and visible on /v1/sleep.
 Env:
   STATEBAR_HEALTH_WEBHOOK_URL    e.g. http://127.0.0.1:3456/api/health-webhook
   STATEBAR_HEALTH_WEBHOOK_TOKEN  the plugin's HEALTH_WEBHOOK_TOKEN
-  STATEBAR_HEALTH_SUBJECT        which statebar subject is the plugin's user (default xiyue-user)
+  STATEBAR_HEALTH_SUBJECT        which statebar subject is the plugin's user (default "default")
   STATEBAR_HEALTH_MEMBER         household memberId, only if the plugin runs in household mode
   STATEBAR_HEALTH_MEMBERS        JSON {statebar subject: household memberId} for family members;
                                  a member not listed here stays in statebar only (household mode off)
@@ -24,6 +24,8 @@ import urllib.error
 import urllib.request
 from typing import Any, Callable, Dict, Optional
 
+from ..net import build_url_opener
+
 logger = logging.getLogger(__name__)
 
 MAX_ATTEMPTS = 10
@@ -32,16 +34,17 @@ MAX_ATTEMPTS = 10
 def _post_json(url: str, token: str, body: Dict[str, Any], timeout: float = 3.0) -> Dict[str, Any]:
     req = urllib.request.Request(url, data=json.dumps(body).encode(), method="POST",
                                  headers={"Content-Type": "application/json", "Authorization": f"Bearer {token}"})
+    opener = build_url_opener(url, allow_redirects=False)
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with opener.open(req, timeout=timeout) as resp:
             return json.loads(resp.read() or b"{}")
     except urllib.error.HTTPError as exc:
-        detail = exc.read()[:300].decode("utf-8", "replace")
+        detail = exc.read()[:300].decode("utf-8", "replace") or str(exc.reason or "")
         raise RuntimeError(f"HTTP {exc.code}: {detail}") from None
 
 
 class HealthSync:
-    def __init__(self, url: str = "", token: str = "", subject_id: str = "xiyue-user", member_id: str = "",
+    def __init__(self, url: str = "", token: str = "", subject_id: str = "default", member_id: str = "",
                  post: Callable[..., Dict[str, Any]] = _post_json, members: Optional[Dict[str, str]] = None):
         self.url, self.token, self.subject_id, self.member_id, self._post = url, token, subject_id, member_id, post
         self.members = dict(members or {})
@@ -50,7 +53,7 @@ class HealthSync:
     def from_env(cls) -> "HealthSync":
         return cls(url=os.environ.get("STATEBAR_HEALTH_WEBHOOK_URL", "").strip(),
                    token=os.environ.get("STATEBAR_HEALTH_WEBHOOK_TOKEN", "").strip(),
-                   subject_id=os.environ.get("STATEBAR_HEALTH_SUBJECT", "xiyue-user").strip() or "xiyue-user",
+                   subject_id=os.environ.get("STATEBAR_HEALTH_SUBJECT", "default").strip() or "default",
                    member_id=os.environ.get("STATEBAR_HEALTH_MEMBER", "").strip(),
                    members=json.loads(os.environ.get("STATEBAR_HEALTH_MEMBERS", "").strip() or "{}"))
 

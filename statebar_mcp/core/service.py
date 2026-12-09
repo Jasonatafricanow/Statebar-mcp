@@ -59,7 +59,7 @@ from .store import SQLiteStore
 
 logger = logging.getLogger(__name__)
 
-__version__ = "0.1.0"
+from .. import __version__
 
 _SENTINEL = object()
 _WORKER_JOIN_TIMEOUT_S = 5.0
