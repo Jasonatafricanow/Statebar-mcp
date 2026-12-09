@@ -19,7 +19,7 @@ from statebar_mcp.core.service import UserStateService  # noqa: E402
 from statebar_mcp.core.store import SQLiteStore  # noqa: E402
 
 CN = timezone(timedelta(hours=8))
-SUBJECT = "xiyue-user"
+SUBJECT = "primary-user"
 
 
 def at(text_time: str) -> datetime:
@@ -118,7 +118,7 @@ def test_replay_and_unconfigured_sync_are_harmless(svc):
     again = say(service, "m1", "七点半睡的，十点半醒了", at("2026-11-18T11:54"), items)
     assert again["status"] == "duplicate" and len(posted) == 1
     other = UserStateService(SQLiteStore(":memory:"), persistent_extractor=PersistentExtractor(),
-                             health_sync=HealthSync())
+                             health_sync=HealthSync(subject_id=SUBJECT))
     say(other, "m1", "七点半睡的，十点半醒了", at("2026-11-18T11:54"), items)
     rows = other.get_sleep(SUBJECT)["health_sync"]
     assert rows["configured"] is False and rows["rows"][0]["status"] == "pending"
@@ -171,7 +171,7 @@ def test_history_import_keeps_local_clock_and_only_sends_complete_days(svc):
 # -- family members (P1B-2b) ---------------------------------------------------------
 
 FAMILY = {"members": [{"subject_id": "kid", "name": "娃", "aliases": ["娃", "闺女"]},
-                      {"subject_id": "gao", "name": "高老师", "aliases": ["高老师"]}]}
+                      {"subject_id": "partner", "name": "Alex", "aliases": ["Alex"]}]}
 
 
 @pytest.fixture
@@ -199,9 +199,9 @@ def test_a_named_members_stated_sleep_goes_to_that_member_not_the_user(family_sv
 def test_unknown_or_unmentioned_people_and_unstated_member_times_are_not_written(family_svc):
     service, _, _ = family_svc
     r = say(service, "m1", "老婆我醒了，娃也醒了", at("2026-11-19T07:00"),
-            [ep(None, None, who="老婆"), ep(None, None, who="娃"), ep("2026-11-19T01:00", "2026-11-19T06:00", who="高老师")])
+            [ep(None, None, who="老婆"), ep(None, None, who="娃"), ep("2026-11-19T01:00", "2026-11-19T06:00", who="Alex")])
     assert r["sleep_episodes"] == [] and len(r["sleep_rejected"]) == 3
-    assert "unknown family member" in r["sleep_rejected"][0]   # 老婆 is Xiyue, not a household member
+    assert "unknown family member" in r["sleep_rejected"][0]   # 老婆 is the assistant persona, not a household member
     assert "no sleep time" in r["sleep_rejected"][1]           # the user's "醒了" says nothing about when 娃 woke
     assert "not mentioned" in r["sleep_rejected"][2]
 

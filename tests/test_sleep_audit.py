@@ -23,7 +23,7 @@ from statebar_mcp.core.store import SQLiteStore  # noqa: E402
 from statebar_mcp.transports.rest import create_server  # noqa: E402
 
 CN = timezone(timedelta(hours=8))
-SUBJECT = "xiyue-user"
+SUBJECT = "primary-user"
 
 
 def iso(s: str) -> str:

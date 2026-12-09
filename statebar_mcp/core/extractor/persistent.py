@@ -21,6 +21,7 @@ import urllib.error
 import urllib.request
 from typing import Any, Dict, List, Optional
 
+from ...net import build_url_opener
 from ..models import Observation, ObserveRequest, Source
 from . import validator
 from .validator import EXTRACTOR_SYSTEM_PROMPT, build_user_prompt
@@ -89,8 +90,9 @@ class OpenAICompatExtractor(PersistentExtractor):
             },
             method="POST",
         )
+        opener = build_url_opener(self.base_url, allow_redirects=False)
         try:
-            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+            with opener.open(req, timeout=self.timeout) as resp:
                 data = json.loads(resp.read().decode("utf-8"))
         except (urllib.error.URLError, OSError, json.JSONDecodeError, TimeoutError) as exc:
             logger.warning("persistent extractor request failed: %s", exc)
