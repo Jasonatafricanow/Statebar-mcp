@@ -26,6 +26,7 @@ from ..models import (
     SourceType,
     TimeExpr,
 )
+from . import symptom_guard
 
 _SLUG_RE = re.compile(r"[^a-z0-9_]+")
 
@@ -121,35 +122,55 @@ def _semantic_admission_ok(
     key: str,
     value: str,
     source_text: str,
+    *,
+    is_self: bool = True,
 ) -> bool:
-    """Conservative truth gate for current sleep/wake observations.
+    """Conservative truth gate for high-impact sleep/wake and health symptoms.
 
-    Mentioning a state name, questioning it, describing an app/history, or
-    asking why a field exists is not evidence that the state is true.  For
-    this high-impact domain we require an explicit current-state assertion in
-    the authoritative user message.
+    Mentioning a state name, questioning it, quoting dialogue/jokes, describing
+    an app/history, or asking why a field exists is not evidence that the state
+    is true. For these high-impact domains we require an explicit current-state
+    assertion in the authoritative user message.
     """
     sleep_domain = (
         category == "sleep"
         or obs_type in (ObservationType.SLEEP, ObservationType.AWAKE)
         or key in ("sleep", "sleeping", "awake")
     )
-    if not sleep_domain:
-        return True
-    if not source_text:
+    if sleep_domain:
+        if not source_text:
+            return False
+
+        wants_awake = obs_type == ObservationType.AWAKE or key == "awake"
+        wants_sleep = obs_type == ObservationType.SLEEP or key in ("sleep", "sleeping")
+
+        if wants_awake:
+            return _has_any(_AWAKE_ASSERTION_PATTERNS, source_text)
+        if wants_sleep:
+            return _has_any(_SLEEP_ASSERTION_PATTERNS, source_text)
+
+        # Unknown sleep-domain state shapes are observation-only noise, not
+        # canonical evidence.
         return False
 
-    wants_awake = obs_type == ObservationType.AWAKE or key == "awake"
-    wants_sleep = obs_type == ObservationType.SLEEP or key in ("sleep", "sleeping")
+    health_symptom = (
+        obs_type == ObservationType.SYMPTOM
+        or (
+            category == "health"
+            and key != "medication"
+            and obs_type != ObservationType.RESOLVE
+            and value not in ("improving", "resolved")
+        )
+    )
+    if health_symptom:
+        return symptom_guard.validate_symptom_admission(
+            source_text, key=key, is_self=is_self
+        )
 
-    if wants_awake:
-        return _has_any(_AWAKE_ASSERTION_PATTERNS, source_text)
-    if wants_sleep:
-        return _has_any(_SLEEP_ASSERTION_PATTERNS, source_text)
+    if obs_type == ObservationType.RESOLVE and category == "health":
+        return symptom_guard.is_valid_resolve_text(source_text)
 
-    # Unknown sleep-domain state shapes are observation-only noise, not
-    # canonical evidence.
-    return False
+    return True
 
 
 def normalize_key(raw: Any, fallback_type: str, text: str) -> str:
@@ -177,6 +198,8 @@ def validate_observation(
     observed_at,
     index: int,
     source_text: str = "",
+    *,
+    is_self: bool = True,
 ) -> Optional[Observation]:
     if not isinstance(raw, dict):
         return None
@@ -204,7 +227,7 @@ def validate_observation(
     category = str(raw.get("category", "") or "").strip()
     value = str(raw.get("value", "") or "").strip()
 
-    if not _semantic_admission_ok(obs_type, category, key, value, text):
+    if not _semantic_admission_ok(obs_type, category, key, value, text, is_self=is_self):
         return None
 
     try:
@@ -238,6 +261,8 @@ def validate_observations(
     observed_at,
     start_index: int = 0,
     source_text: str = "",
+    *,
+    is_self: bool = True,
 ) -> List[Observation]:
     """Validate an LLM payload (list of dicts) into Observations."""
     if not isinstance(payload, list):
@@ -252,6 +277,7 @@ def validate_observations(
             observed_at,
             start_index + i,
             source_text=source_text,
+            is_self=is_self,
         )
         if obs is not None:
             out.append(obs)
@@ -294,6 +320,11 @@ Rules (hard):
    their own current transition/state (e.g. "我要睡了", "我刚睡醒"). Never infer
    current sleep from "睡眠记录", "为什么还有 sleeping", "我没说我睡了",
    "昨天睡了三个小时", or quoted/reported speech.
+10. For health symptoms, emit confirmed active symptom ONLY when the user
+    explicitly self-reports their own current discomfort (e.g. "我今天头疼得厉害",
+    "胃有点疼"). Never emit from quoted lines, forwarded jokes/group chats
+    ("问我膝盖痛不痛"), pure questions ("我现在膝盖疼吗？"), negations, or
+    third-person mentions.
 
 Examples:
 Input: "下午可能去写书法"

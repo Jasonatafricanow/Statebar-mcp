@@ -24,25 +24,14 @@ from ..models import (
     Source,
     TimeExpr,
 )
-
-# Body-part → canonical key / display value.
-SYMPTOM_LEXICON = [
-    ("胃", "stomach_pain", "stomach discomfort"),
-    ("肚子", "abdominal_pain", "abdominal discomfort"),
-    ("头", "headache", "headache"),
-    ("嗓子", "sore_throat", "sore throat"),
-    ("喉咙", "sore_throat", "sore throat"),
-    ("牙", "toothache", "toothache"),
-    ("腰", "back_pain", "lower back pain"),
-    ("背", "back_pain", "back pain"),
-    ("腿", "leg_pain", "leg pain"),
-    ("脚", "foot_pain", "foot pain"),
-    ("手", "hand_pain", "hand pain"),
-    ("膝盖", "knee_pain", "knee pain"),
-    ("眼睛", "eye_discomfort", "eye discomfort"),
-]
-
-_BODY_ALT = "|".join(p for p, _, _ in SYMPTOM_LEXICON)
+from .symptom_guard import (
+    BODY_ALT as _BODY_ALT,
+    SYMPTOM_LEXICON,
+    extract_self_symptoms,
+    is_question_clause,
+    is_reported_or_joke_clause,
+    strip_quoted_spans,
+)
 
 def _boundary_class(chars: str) -> str:
     """Build a safe character class from a literal set of boundary glyphs."""
@@ -94,12 +83,13 @@ _CANCEL_PATTERNS = [
 ]
 
 _RESOLVE_WITH_BODY = re.compile(
-    rf"({_BODY_ALT})(?:有点)?(?:不疼了|不痛了|好了|好多了|不难受了|没事了)"
+    rf"({_BODY_ALT})(?:现在|已经|也)?(?:有点)?(?:不疼了|不痛了|没疼了|没痛了|不再疼了|不再痛了|好了|好多了|不难受了|没事了)"
 )
-_RESOLVE_GENERIC = re.compile(r"好多了|好很多了|不疼了|不痛了|舒服多了")
-
-_SYMPTOM_ACTIVE = re.compile(
-    rf"({_BODY_ALT})(?:有点|有些|很|一阵一阵|点)?(?:疼|痛|不舒服|难受|痛得)"
+_RESOLVE_GENERIC_RESOLVED = re.compile(
+    r"(?:现在|已经|也)?(?:不疼了|不痛了|没疼了|没痛了|不再疼了|不再痛了|不难受了|没事了|完全好了|已经好了|都好了)"
+)
+_RESOLVE_GENERIC_IMPROVING = re.compile(
+    r"好多了|好很多了|舒服多了|缓解多了|轻多了|没那么疼了|没那么痛了"
 )
 
 _MEDICATION = re.compile(r"吃(?:了点?|过|完)?药(?:了)?|刚(?:才)?吃药|服药了|刚吃完药")
@@ -188,30 +178,43 @@ class FastOverlayExtractor:
                 remaining = _mask(remaining, m.span())
                 break
 
-        # 4. symptom resolved with explicit body part
+        # 4. symptom resolved with explicit body part (ignore quoted/question/reported text)
+        symptom_text = strip_quoted_spans(remaining)
+        resolve_clauses = [
+            c.strip()
+            for c in re.split(r"(?<=[?？])|[，,。！!；;\n\r]+", symptom_text)
+            if c and c.strip()
+            and not is_question_clause(c.strip())
+            and not is_reported_or_joke_clause(c.strip())
+        ]
+        resolve_surface = "，".join(resolve_clauses)
+        resolved_keys = set()
         while True:
-            m = _RESOLVE_WITH_BODY.search(remaining)
+            m = _RESOLVE_WITH_BODY.search(resolve_surface)
             if not m:
                 break
             key, value = _find_symptom(m.group(1))
+            resolved_keys.add(key)
             add(ObservationType.RESOLVE, "health", key, "resolved")
-            remaining = _mask(remaining, m.span())
+            resolve_surface = _mask(resolve_surface, m.span())
 
-        # 5. symptom active with explicit body part
-        while True:
-            m = _SYMPTOM_ACTIVE.search(remaining)
-            if not m:
-                break
-            key, value = _find_symptom(m.group(1))
+        # 5. symptom active with explicit body part (strict first-person current self-report gate)
+        for key, _value in extract_self_symptoms(remaining):
+            if key in resolved_keys:
+                continue
             add(ObservationType.SYMPTOM, "health", key, "active")
-            remaining = _mask(remaining, m.span())
 
-        # 6. generic symptom resolution (no body part; reconciler targets the
-        #    most recent active symptom — R8)
-        m = _RESOLVE_GENERIC.search(remaining)
+        # 6. generic symptom resolution / improvement (no body part; reconciler
+        #    targets the most recent active symptom — R7/R8)
+        m = _RESOLVE_GENERIC_RESOLVED.search(resolve_surface)
         if m:
-            add(ObservationType.RESOLVE, "health", "", "improving")
-            remaining = _mask(remaining, m.span())
+            add(ObservationType.RESOLVE, "health", "", "resolved")
+            resolve_surface = _mask(resolve_surface, m.span())
+        else:
+            m = _RESOLVE_GENERIC_IMPROVING.search(resolve_surface)
+            if m:
+                add(ObservationType.RESOLVE, "health", "", "improving")
+                resolve_surface = _mask(resolve_surface, m.span())
 
         # 7. medication taken
         m = _MEDICATION.search(remaining)

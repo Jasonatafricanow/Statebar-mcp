@@ -242,7 +242,7 @@ class UserStateService:
             source_text=request.text,
         )
         family_obs = {m: validator.validate_observations(items, m, host_event, request.source, request.observed_at,
-                                                         start_index=0, source_text=request.text)
+                                                         start_index=0, source_text=request.text, is_self=False)
                       for m, items in family_payload.items()}
         leftovers = self.store.get_unreconciled_observations(subject_id, host_event)
         replay_keys = {(o.event_id, o.observation_index) for o in leftovers}
