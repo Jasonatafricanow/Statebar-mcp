@@ -12,7 +12,7 @@ from datetime import datetime, timedelta
 from typing import Dict, List
 
 from .lifecycle import SUBJECTIVE_LOOKBACK_HOURS, lazy_expire, subjective_date
-from .models import Snapshot, SnapshotItem, State, StateStatus
+from .models import Certainty, Snapshot, SnapshotItem, State, StateStatus
 from .store import SQLiteStore
 
 BASE_CAP = 8
@@ -52,6 +52,10 @@ _QUERY_ALIASES: Dict[str, str] = {
     "肚子": "abdominal_pain",
     "头疼": "headache",
     "头痛": "headache",
+    "膝盖": "knee_pain",
+    "腰": "back_pain",
+    "嗓子": "sore_throat",
+    "喉咙": "sore_throat",
     "睡": "sleep",
     "醒": "awake",
     "药": "medication",
@@ -62,7 +66,17 @@ _QUERY_ALIASES: Dict[str, str] = {
 }
 
 # Terminal states that may briefly stay conversational (relevant_until).
-_RECENT_TERMINAL = (StateStatus.COMPLETED, StateStatus.CANCELLED, StateStatus.RESOLVED)
+# RESOLVED symptoms leave the explicit snapshot immediately.
+_RECENT_TERMINAL = (StateStatus.COMPLETED, StateStatus.CANCELLED)
+
+# Only confirmed states (plus system-observed live wakefulness and explicit
+# planned schedules) enter the per-turn explicit snapshot; inferred / tentative
+# / estimated states stay queryable on-demand via get_state/context_candidates.
+_EXPLICIT_SNAPSHOT_CERTAINTIES = frozenset({
+    Certainty.CONFIRMED,
+    Certainty.OBSERVED,
+    Certainty.PLANNED,
+})
 
 
 def _hhmm(dt: datetime) -> str:
@@ -121,16 +135,21 @@ class SnapshotBuilder:
 
         today = subjective(now)
 
-        candidates: List[State] = [
-            s
-            for s in states
-            if s.status not in StateStatus.TERMINAL
-            or (
+        def _snapshot_eligible(s: State) -> bool:
+            if s.category == "health":
+                if s.certainty != Certainty.CONFIRMED:
+                    return False
+            elif s.certainty not in _EXPLICIT_SNAPSHOT_CERTAINTIES:
+                return False
+            if s.status not in StateStatus.TERMINAL:
+                return s.valid_until is None or s.valid_until > now
+            return (
                 s.status in _RECENT_TERMINAL
                 and s.relevant_until is not None
                 and s.relevant_until > now
             )
-        ]
+
+        candidates: List[State] = [s for s in states if _snapshot_eligible(s)]
 
         def rank(state: State) -> tuple:
             return (

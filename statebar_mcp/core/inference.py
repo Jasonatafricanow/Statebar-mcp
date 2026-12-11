@@ -269,9 +269,13 @@ class TransitionPlanner:
                     target_category=plan.category,
                     target_key=plan.key,
                     status=StateStatus.CANCELLED,
-                    # "" = no certainty change (the TransitionIntent default
-                    # is 'observed' and must never leak into canonical state)
-                    certainty="",
+                    # Explicit user cancellation confirms the cancelled state;
+                    # otherwise "" = no certainty change.
+                    certainty=(
+                        Certainty.CONFIRMED
+                        if obs.certainty == Certainty.CONFIRMED
+                        else ""
+                    ),
                     relevant_until=self._now() + timedelta(
                         hours=lifecycle.CANCEL_RELEVANT_HOURS
                     ),
@@ -406,6 +410,7 @@ class TransitionPlanner:
                         target_key=symptom.key,
                         status=StateStatus.RESOLVED,
                         certainty="",  # no certainty change (see CANCEL intent)
+                        relevant_until=obs.observed_at,
                         followup_relevant=False,
                     )
                 )
@@ -445,6 +450,11 @@ class TransitionPlanner:
                     and existing.certainty
                     in (Certainty.INFERRED, Certainty.ESTIMATED)
                 )
+                reaffirm_until = (
+                    obs.observed_at + timedelta(hours=lifecycle.TTL_SYMPTOM_DEFAULT_HOURS)
+                    if obs.certainty == Certainty.CONFIRMED
+                    else None
+                )
                 intents.append(
                     TransitionIntent(
                         action=IntentAction.UPDATE,
@@ -455,11 +465,13 @@ class TransitionPlanner:
                         target_key=existing.key,
                         status=StateStatus.ACTIVE,
                         certainty=Certainty.CONFIRMED if upgrade else "",
-                        followup_relevant=True,
+                        valid_until=reaffirm_until,
+                        relevant_until=reaffirm_until,
+                        followup_relevant=True if obs.certainty == Certainty.CONFIRMED else None,
                     )
                 )
                 return intents
-        until = obs.observed_at + timedelta(hours=lifecycle.TTL_NOW_HOURS)
+        until = obs.observed_at + timedelta(hours=lifecycle.TTL_SYMPTOM_DEFAULT_HOURS)
         intents.append(
             TransitionIntent(
                 action=IntentAction.ESTABLISH,
@@ -469,12 +481,12 @@ class TransitionPlanner:
                 key=obs.key,
                 value="active",
                 status=StateStatus.ACTIVE,
-                certainty=Certainty.CONFIRMED,
+                certainty=obs.certainty,
                 valid_from=obs.observed_at,
                 valid_until=until,
                 relevant_until=until,
-                followup_relevant=True,
-                snapshot_priority=5,
+                followup_relevant=(obs.certainty == Certainty.CONFIRMED),
+                snapshot_priority=3,
             )
         )
         return intents

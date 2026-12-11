@@ -22,6 +22,7 @@ DAY_END = time(23, 59, 59, 999999)
 # Fallback TTLs (hours) — used only when no semantic window applies.
 TTL_DEFAULT_HOURS = 24.0
 TTL_NOW_HOURS = 12.0
+TTL_SYMPTOM_DEFAULT_HOURS = 5.0
 TTL_AWAKE_HOURS = 16.0
 TTL_SLEEP_HOURS = 12.0
 
