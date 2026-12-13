@@ -189,6 +189,80 @@ class UserStateService:
             logger.debug("user_day unavailable for state %s", state.state_id)
         return out
 
+    @staticmethod
+    def _compact_item(raw: Any) -> Any:
+        """Bounded JSON-safe echo of a rejected input item for interception receipts."""
+        if not isinstance(raw, dict):
+            return str(raw)[:120]
+        out: Dict[str, Any] = {}
+        for k, v in list(raw.items())[:12]:
+            key = str(k)[:40]
+            if isinstance(v, (int, float, bool)) or v is None:
+                out[key] = v
+            else:
+                out[key] = str(v)[:120]
+        return out
+
+    @classmethod
+    def _make_rejection(
+        cls,
+        index: int,
+        kind: str,
+        raw: Any,
+        code: str,
+        field: str,
+        reason: str,
+    ) -> Dict[str, Any]:
+        item_type = str(raw.get("type") or "") if isinstance(raw, dict) else "<invalid>"
+        return {
+            "index": index,
+            "kind": kind,
+            "type": item_type,
+            "code": code,
+            "field": field,
+            "reason": reason,
+            "item": cls._compact_item(raw),
+        }
+
+    @staticmethod
+    def _family_error_code(reason: str) -> str:
+        return "unknown_family_member" if "unknown family member" in (reason or "") else "family_member_unmentioned"
+
+    @staticmethod
+    def _build_receipt(submitted: int, accepted: int, rejected_items: List[Dict[str, Any]]) -> Dict[str, Any]:
+        rejected = len(rejected_items)
+        if submitted == 0:
+            outcome = "empty"
+        elif rejected == 0:
+            outcome = "accepted"
+        elif accepted == 0:
+            outcome = "rejected"
+        else:
+            outcome = "partial"
+        if rejected:
+            parts = []
+            for r in rejected_items[:5]:
+                loc = f"{r['kind']}.{r['field']}" if r.get("field") else r["kind"]
+                parts.append(f"#{r['index']} [{loc}] {r['reason']}")
+            if rejected > 5:
+                parts.append(f"…另 {rejected - 5} 项")
+            detail = "; ".join(parts)
+            if accepted == 0:
+                message = f"已拦截 {rejected}/{submitted} 项写入：{detail}"
+            else:
+                message = f"部分写入（接受 {accepted} 项，拦截 {rejected} 项）：{detail}"
+        else:
+            message = ""
+        return {
+            "outcome": outcome,
+            "blocked": bool(rejected),
+            "submitted": submitted,
+            "accepted": accepted,
+            "rejected": rejected,
+            "rejected_items": rejected_items,
+            "message": message,
+        }
+
     def _observe_host(self, request: ObserveRequest) -> Dict:
         """Host-extracted observations: the host agent's own model already read the
         user's message as part of its normal turn and proposes Observation JSON
@@ -208,32 +282,82 @@ class UserStateService:
         host_event = f"{request.event_id}#host"
         existing = self.store.get_event(subject_id, host_event)
         if existing and existing["status"] == "complete":
-            return {"status": "duplicate", "subject_id": subject_id, "event_id": host_event}
+            return {
+                "status": "duplicate",
+                "subject_id": subject_id,
+                "event_id": host_event,
+                "rejected_items": [],
+                "receipt": {
+                    "outcome": "duplicate",
+                    "blocked": False,
+                    "submitted": len(request.observations) if isinstance(request.observations, list) else 0,
+                    "accepted": 0,
+                    "rejected": 0,
+                    "rejected_items": [],
+                    "message": "",
+                },
+            }
         if existing is None:
             self.store.try_ingest_event(subject_id, host_event, request.observed_at)
-        payload = request.observations if isinstance(request.observations, list) else []
+        raw_payload = request.observations if isinstance(request.observations, list) else []
+        indexed_payload = list(enumerate(raw_payload))
+        has_screenshot = request.has_screenshot_evidence()
+        screenshot_text = request.effective_screenshot_text()
+        family_text = f"{request.text}\n{screenshot_text}" if screenshot_text else request.text
+
         # Retrospective sleep reports are their own record (core/sleep_episodes.py).
-        sleep_items = [x for x in payload if isinstance(x, dict) and x.get("type") == "sleep_episode"]
+        sleep_items = [(idx, x) for idx, x in indexed_payload if isinstance(x, dict) and x.get("type") == "sleep_episode"]
         # Doses taken and workouts done are their own records too (core/reports.py).
-        report_items = [x for x in payload if isinstance(x, dict) and x.get("type") in reports.KINDS]
-        payload = [x for x in payload if not (isinstance(x, dict) and x.get("type") in ("sleep_episode", *reports.KINDS))]
+        report_items = [(idx, x) for idx, x in indexed_payload if isinstance(x, dict) and x.get("type") in reports.KINDS]
+        remaining_items = [
+            (idx, x)
+            for idx, x in indexed_payload
+            if not (isinstance(x, dict) and x.get("type") in ("sleep_episode", *reports.KINDS))
+        ]
+
         # A family member's symptom ("who") is kept on that member's subject, by the same rule as their doses:
         # the user's words must name them. Only symptoms; other states stay the user's own.
-        family_payload, family_rejected = {}, []
-        own_payload = []
-        for x in payload:
+        family_payload: Dict[str, List[Any]] = {}
+        family_rejected: List[str] = []
+        own_items: List[Any] = []
+        rejected_items: List[Dict[str, Any]] = []
+        for orig_idx, x in remaining_items:
             who = x.get("who") if isinstance(x, dict) else None
             if str(who or "").strip() in family.SELF_WORDS:
-                own_payload.append(x)
+                own_items.append((orig_idx, x))
                 continue
-            member, why = family.resolve(who, request.text, self.family, subject_id)
-            if member is None or str(x.get("category", "")).strip() != "health":
-                family_rejected.append(why or "only a family member's symptom can name who")
+            member, why = family.resolve(who, family_text, self.family, subject_id)
+            if member is None:
+                family_rejected.append(why)
+                rejected_items.append(
+                    self._make_rejection(
+                        orig_idx,
+                        "family_observation",
+                        x,
+                        self._family_error_code(why),
+                        "who",
+                        why,
+                    )
+                )
                 continue
-            family_payload.setdefault(member, []).append(x)
-        payload = own_payload
-        observations = validator.validate_observations(
-            payload,
+            if str(x.get("category", "")).strip() != "health":
+                reason = "only a family member's symptom can name who"
+                family_rejected.append(reason)
+                rejected_items.append(
+                    self._make_rejection(
+                        orig_idx,
+                        "family_observation",
+                        x,
+                        "family_non_health_state",
+                        "category",
+                        reason,
+                    )
+                )
+                continue
+            family_payload.setdefault(member, []).append((orig_idx, x))
+
+        observations, own_rejected = validator.validate_observations_detailed(
+            [x for _, x in own_items],
             subject_id,
             host_event,
             request.source,
@@ -241,9 +365,46 @@ class UserStateService:
             start_index=0,
             source_text=request.text,
         )
-        family_obs = {m: validator.validate_observations(items, m, host_event, request.source, request.observed_at,
-                                                         start_index=0, source_text=request.text, is_self=False)
-                      for m, items in family_payload.items()}
+        for pos, item, err in own_rejected:
+            orig_idx = own_items[pos][0]
+            rejected_items.append(
+                self._make_rejection(
+                    orig_idx,
+                    "observation",
+                    item,
+                    err["code"],
+                    err["field"],
+                    err["reason"],
+                )
+            )
+
+        family_obs: Dict[str, List[Observation]] = {}
+        for m, items in family_payload.items():
+            kept_m, rej_m = validator.validate_observations_detailed(
+                [x for _, x in items],
+                m,
+                host_event,
+                request.source,
+                request.observed_at,
+                start_index=0,
+                source_text=request.text,
+                is_self=False,
+            )
+            family_obs[m] = kept_m
+            for pos, item, err in rej_m:
+                orig_idx = items[pos][0]
+                family_rejected.append(err["reason"])
+                rejected_items.append(
+                    self._make_rejection(
+                        orig_idx,
+                        "family_observation",
+                        item,
+                        err["code"],
+                        err["field"],
+                        err["reason"],
+                    )
+                )
+
         leftovers = self.store.get_unreconciled_observations(subject_id, host_event)
         replay_keys = {(o.event_id, o.observation_index) for o in leftovers}
         with self.store.transaction():
@@ -263,9 +424,26 @@ class UserStateService:
                 applied += self._reconcile_all(member, pending)
                 self.store.mark_observations_reconciled(member, host_event, pending)
                 self.store.set_event_status(member, host_event, "complete")
-            sleep_kept, sleep_rejected = self._record_sleep(request, host_event, sleep_items)
-            reports_kept, reports_rejected = self._record_reports(request, host_event, report_items)
+            sleep_kept, sleep_rejected, sleep_rej_records = self._record_sleep(
+                request,
+                host_event,
+                sleep_items,
+                has_screenshot=has_screenshot,
+                screenshot_text=screenshot_text,
+            )
+            reports_kept, reports_rejected, reports_rej_records = self._record_reports(
+                request,
+                host_event,
+                report_items,
+                has_screenshot=has_screenshot,
+                screenshot_text=screenshot_text,
+            )
             self.store.set_event_status(subject_id, host_event, "complete")
+
+        rejected_items.extend(sleep_rej_records)
+        rejected_items.extend(reports_rej_records)
+        rejected_items.sort(key=lambda r: r["index"])
+
         if any(self.health_sync.wants(k["subject_id"]) for k in sleep_kept):
             try:
                 self.health_sync.flush(self.store)
@@ -276,46 +454,92 @@ class UserStateService:
                 self.health_sync.flush_reports(self.store)
             except Exception:
                 logger.exception("report sync flush failed")
+
+        total_accepted = (
+            len(observations)
+            + sum(len(obs_list) for obs_list in family_obs.values())
+            + len(sleep_kept)
+            + len(reports_kept)
+        )
+        receipt = self._build_receipt(len(raw_payload), total_accepted, rejected_items)
+        if rejected_items:
+            logger.info("host observe %s intercepted %d/%d items: %s", host_event, len(rejected_items), len(raw_payload), receipt["message"])
+
         return {
             "status": "accepted" if existing is None else "resumed",
             "subject_id": subject_id,
             "event_id": host_event,
             "host_observations": [o.to_dict() for o in observations],
-            "host_rejected": len(payload) - len(observations) + len(sleep_rejected) + len(reports_rejected)
-            + len(family_rejected) + sum(len(family_payload[m]) - len(family_obs[m]) for m in family_obs),
+            "host_rejected": len(rejected_items),
             "family_observations": [o.to_dict() for obs_list in family_obs.values() for o in obs_list],
             "family_rejected": family_rejected,
             "sleep_episodes": sleep_kept,
             "sleep_rejected": sleep_rejected,
             "reports": reports_kept,
             "reports_rejected": reports_rejected,
+            "rejected_items": rejected_items,
+            "receipt": receipt,
             "sync_states_changed": [self._state_out(s) for s in applied],
             "async_scheduled": False,
         }
 
     # -- retrospective sleep ----------------------------------------------------
 
-    def _record_sleep(self, request: ObserveRequest, event_id: str, items: List[Dict[str, Any]]):
+    def _record_sleep(
+        self,
+        request: ObserveRequest,
+        event_id: str,
+        items: List[Any],
+        *,
+        has_screenshot: bool = False,
+        screenshot_text: str = "",
+    ):
         """Validate reported sleep episodes against the user's words, supersede overlapping
         older reports (stated beats inferred, then the later message), queue the daily
         totals for the health plugin. Runs inside the caller's transaction."""
         if not items:
-            return [], []
+            return [], [], []
         activity = self.store.get_activity_times(request.subject_id, request.observed_at - sleep_episodes.MAX_LOOKBACK)
-        kept, rejected, touched = [], [], set()
-        for i, raw in enumerate(items[:5]):
+        family_text = f"{request.text}\n{screenshot_text}" if screenshot_text else request.text
+        kept, rejected, rej_records, touched = [], [], [], set()
+        for i, entry in enumerate(items):
+            orig_idx, raw = entry if isinstance(entry, tuple) else (i, entry)
+            if i >= 5:
+                reason = "at most 5 sleep_episode items per observe call"
+                rejected.append(reason)
+                rej_records.append(self._make_rejection(orig_idx, "sleep_episode", raw, "batch_limit_exceeded", "", reason))
+                continue
             # Whose sleep: the user's own unless the item names a family member the user mentioned.
-            subject_id, why = family.resolve(raw.get("who") if isinstance(raw, dict) else None, request.text,
-                                             self.family, request.subject_id)
+            subject_id, why = family.resolve(
+                raw.get("who") if isinstance(raw, dict) else None,
+                family_text,
+                self.family,
+                request.subject_id,
+            )
             ep = None
-            if subject_id is not None:
+            err: Optional[Dict[str, str]] = None
+            if subject_id is None:
+                err = {"code": self._family_error_code(why), "field": "who", "reason": why}
+            else:
                 own = subject_id == request.subject_id
-                ep, why = sleep_episodes.validate_episode(
-                    raw, subject_id=subject_id, event_id=event_id, index=i, text=request.text,
-                    observed_at=request.observed_at, message_id=request.source.message_id,
-                    activity_times=activity if own else None, infer=own)
-            if ep is None:
-                rejected.append(why)
+                ep, err = sleep_episodes.validate_episode_detailed(
+                    raw,
+                    subject_id=subject_id,
+                    event_id=event_id,
+                    index=i,
+                    text=request.text,
+                    observed_at=request.observed_at,
+                    message_id=request.source.message_id,
+                    activity_times=activity if own else None,
+                    infer=own,
+                    has_screenshot=has_screenshot,
+                    screenshot_text=screenshot_text,
+                )
+            if ep is None and err is not None:
+                rejected.append(err["reason"])
+                rej_records.append(
+                    self._make_rejection(orig_idx, "sleep_episode", raw, err["code"], err["field"], err["reason"])
+                )
                 continue
             if not self.store.insert_sleep_episode(ep):
                 continue  # same event replayed
@@ -339,25 +563,60 @@ class UserStateService:
                     subject_id, wake_date, self.store.get_sleep_episodes(subject_id, wake_date, status="active"))
                 if body is not None:
                     self.store.queue_sleep_sync(subject_id, wake_date, body)
-        return kept, rejected
+        return kept, rejected, rej_records
 
-    def _record_reports(self, request: ObserveRequest, event_id: str, items: List[Dict[str, Any]]):
+    def _record_reports(
+        self,
+        request: ObserveRequest,
+        event_id: str,
+        items: List[Any],
+        *,
+        has_screenshot: bool = False,
+        screenshot_text: str = "",
+    ):
         """Doses and workouts: whose (family rules as for sleep), checked against the user's words, kept,
         and left pending for the health plugin. Runs inside the caller's transaction."""
-        kept, rejected = [], []
-        for i, raw in enumerate(items[:5]):
-            subject_id, why = family.resolve(raw.get("who"), request.text, self.family, request.subject_id)
+        family_text = f"{request.text}\n{screenshot_text}" if screenshot_text else request.text
+        kept, rejected, rej_records = [], [], []
+        for i, entry in enumerate(items):
+            orig_idx, raw = entry if isinstance(entry, tuple) else (i, entry)
+            kind = str(raw.get("type") or "report") if isinstance(raw, dict) else "report"
+            if i >= 5:
+                reason = "at most 5 dose/workout report items per observe call"
+                rejected.append(reason)
+                rej_records.append(self._make_rejection(orig_idx, kind, raw, "batch_limit_exceeded", "", reason))
+                continue
+            subject_id, why = family.resolve(
+                raw.get("who") if isinstance(raw, dict) else None,
+                family_text,
+                self.family,
+                request.subject_id,
+            )
             report = None
-            if subject_id is not None:
-                report, why = reports.validate(raw, subject_id=subject_id, event_id=event_id, index=100 + i,
-                                               text=request.text, observed_at=request.observed_at,
-                                               message_id=request.source.message_id)
-            if report is None:
-                rejected.append(why)
+            err: Optional[Dict[str, str]] = None
+            if subject_id is None:
+                err = {"code": self._family_error_code(why), "field": "who", "reason": why}
+            else:
+                report, err = reports.validate_detailed(
+                    raw,
+                    subject_id=subject_id,
+                    event_id=event_id,
+                    index=100 + i,
+                    text=request.text,
+                    observed_at=request.observed_at,
+                    message_id=request.source.message_id,
+                    has_screenshot=has_screenshot,
+                    screenshot_text=screenshot_text,
+                )
+            if report is None and err is not None:
+                rejected.append(err["reason"])
+                rej_records.append(
+                    self._make_rejection(orig_idx, kind, raw, err["code"], err["field"], err["reason"])
+                )
                 continue
             if self.store.insert_report(report):
                 kept.append(report.to_dict())
-        return kept, rejected
+        return kept, rejected, rej_records
 
     def import_sleep_history(self, subject_id: str, import_id: str, items: List[Dict[str, Any]]) -> Dict[str, Any]:
         """Import an already reviewed sleep history (each item names its source: 原话/台账/日记/推理).

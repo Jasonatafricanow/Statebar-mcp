@@ -30,6 +30,8 @@ LOCAL_TZ = timezone(timedelta(hours=8))  # Asia/Shanghai, no DST
 
 STATED = "stated"
 INFERRED = "inferred"
+SCREENSHOT = "screenshot"
+EXPLICIT_BASES = frozenset({STATED, SCREENSHOT})
 ACTIVE = "active"
 SUPERSEDED = "superseded"
 
@@ -47,9 +49,15 @@ _NUM = r"[0-9]{1,2}|[零〇一二两俩三四五六七八九十]{1,3}"
 _CLOCK_RE = re.compile(rf"({_NUM})\s*(?:点钟?|[:：])\s*(半|一刻|三刻|[0-9]{{1,2}}"
                        r"|[零〇一二三四五六七八九十]{1,3}(?=分)|[零〇][一二三四五六七八九]|[一二三四五]?十[一二三四五六七八九]?)?")
 # Chinese minutes need 分, a 十 or a leading 零: "十点一起睡" is 10:00, not 10:01.
-_DURATION_RE = re.compile(rf"({_NUM})\s*(?:个)?\s*(半)?\s*(?:个)?\s*(?:小时|钟头|h\b)")
+_DURATION_RE = re.compile(rf"({_NUM})\s*(?:个)?\s*(半)?\s*(?:个)?\s*(?:小时|钟头|h\b)", re.IGNORECASE)
+_HOURS_MINS_RE = re.compile(
+    rf"({_NUM})\s*(?:个)?(?:小时|钟头|时|h)\s*([0-9]{{1,2}}|[零〇一二两三四五六七八九十]{{1,3}})\s*(?:分钟|分|m\b|min\b)",
+    re.IGNORECASE,
+)
+_DECIMAL_HOURS_RE = re.compile(r"([0-9]{1,2}\.[0-9]{1,2})\s*(?:个)?(?:小时|钟头|h\b)", re.IGNORECASE)
+_EXPLICIT_MINUTES_RE = re.compile(rf"(?<![点:：])({_NUM}|[0-9]{{2,3}})\s*(?:分钟|min\b)", re.IGNORECASE)
 _HALF_HOUR_RE = re.compile(r"(?<![0-9零〇一二两俩三四五六七八九十个])半(?:个)?(?:小时|钟头)")
-_SLEEP_WORD_RE = re.compile(r"睡|醒|起床|起来")
+_SLEEP_WORD_RE = re.compile(r"睡|醒|起床|起来|午休|小憩|打盹|眯|补觉|入眠")
 
 
 def _num(text: str) -> Optional[int]:
@@ -94,16 +102,51 @@ def clock_mentions(text: str) -> set:
 
 
 def duration_mentions(text: str) -> set:
-    """Durations in minutes the user mentioned, e.g. 睡了俩小时 -> 120, 三个半小时 -> 210."""
+    """Durations in minutes the user mentioned, e.g. 睡了俩小时 -> 120, 三个半小时 -> 210, 6小时22分 -> 382."""
     out = set()
-    for m in _DURATION_RE.finditer(text or ""):
+    src = text or ""
+    for m in _HOURS_MINS_RE.finditer(src):
+        hours = _num(m.group(1))
+        mins = _num(m.group(2))
+        if hours is not None and mins is not None and 0 <= hours <= 24 and 0 <= mins < 60:
+            total = hours * 60 + mins
+            if total > 0:
+                out.add(total)
+    for m in _DECIMAL_HOURS_RE.finditer(src):
+        try:
+            total = int(round(float(m.group(1)) * 60))
+        except ValueError:
+            continue
+        if 10 <= total <= 24 * 60:
+            out.add(total)
+    for m in _DURATION_RE.finditer(src):
         hours = _num(m.group(1))
         if hours is None or hours > 24:
             continue
         out.add(hours * 60 + (30 if m.group(2) else 0))
-    if _HALF_HOUR_RE.search(text or ""):
+    for m in _EXPLICIT_MINUTES_RE.finditer(src):
+        raw = m.group(1)
+        mins = int(raw) if raw.isdigit() else _num(raw)
+        if mins is not None and 10 <= mins <= 24 * 60:
+            out.add(mins)
+    if _HALF_HOUR_RE.search(src):
         out.add(30)
     return out
+
+
+def item_claims_screenshot(raw: Any) -> bool:
+    """True when a host-proposed item declares screenshot/image provenance."""
+    if not isinstance(raw, dict):
+        return False
+    for key in ("evidence", "source"):
+        if str(raw.get(key) or "").strip().lower() in ("screenshot", "image", "photo"):
+            return True
+    if raw.get("from_screenshot") is True:
+        return True
+    for key in ("basis", "start_basis", "end_basis", "duration_basis"):
+        if str(raw.get(key) or "").strip().lower() == SCREENSHOT:
+            return True
+    return False
 
 
 def _local(dt: datetime) -> datetime:
@@ -144,7 +187,11 @@ class SleepEpisode:
     @property
     def basis(self) -> str:
         parts = [b for b in (self.start_basis, self.end_basis, self.duration_basis) if b]
-        return STATED if parts and all(b == STATED for b in parts) else INFERRED
+        if not parts:
+            return INFERRED
+        if all(b == SCREENSHOT for b in parts):
+            return SCREENSHOT
+        return STATED if all(b in EXPLICIT_BASES for b in parts) else INFERRED
 
     @property
     def minutes(self) -> Optional[int]:
@@ -172,7 +219,7 @@ class SleepEpisode:
         return dt.astimezone(timezone(timedelta(minutes=self.offset_min))).strftime("%m-%d %H:%M")
 
     def rank(self) -> Tuple[int, datetime]:
-        return (1 if self.basis == STATED else 0, self.observed_at)
+        return (1 if self.basis in EXPLICIT_BASES else 0, self.observed_at)
 
     def overlaps(self, other: "SleepEpisode") -> bool:
         if self.start_at and self.end_at and other.start_at and other.end_at:
@@ -203,60 +250,122 @@ def _opt_dt(value: Any) -> Optional[datetime]:
         raise ValueError(f"bad time {value!r}")
 
 
-def validate_episode(raw: Dict[str, Any], *, subject_id: str, event_id: str, index: int,
-                     text: str, observed_at: datetime, message_id: str = "",
-                     activity_times: Optional[List[datetime]] = None,
-                     infer: bool = True) -> Tuple[Optional[SleepEpisode], str]:
-    """Return (episode, "") or (None, reason). ``text`` is the user's own message.
-    ``infer=False`` (someone else's sleep): only what the user stated; the user's own chat
-    silence or "醒了" says nothing about another person."""
+def _rej(code: str, field: str, reason: str) -> Tuple[None, Dict[str, str]]:
+    return None, {"code": code, "field": field, "reason": reason}
+
+
+def validate_episode_detailed(
+    raw: Dict[str, Any],
+    *,
+    subject_id: str,
+    event_id: str,
+    index: int,
+    text: str,
+    observed_at: datetime,
+    message_id: str = "",
+    activity_times: Optional[List[datetime]] = None,
+    infer: bool = True,
+    has_screenshot: bool = False,
+    screenshot_text: str = "",
+) -> Tuple[Optional[SleepEpisode], Optional[Dict[str, str]]]:
+    """Return ``(episode, None)`` or ``(None, {code, field, reason})``.
+
+    ``text`` is the user's own message. When ``has_screenshot`` is True
+    (caller-verified screenshot attachment), explicit numeric values from the
+    screenshot are accepted (and cross-checked against ``screenshot_text`` when
+    OCR text is supplied), while unmentioned clock times / durations in pure
+    text messages remain strictly rejected.
+    """
     if not isinstance(raw, dict):
-        return None, "not an object"
-    if not text or not _SLEEP_WORD_RE.search(text):
-        return None, "the user's words do not talk about sleeping or waking"
+        return _rej("invalid_item", "", "not an object")
+    claims_ss = item_claims_screenshot(raw)
+    if claims_ss and not has_screenshot:
+        return _rej(
+            "missing_screenshot_evidence",
+            "evidence",
+            "screenshot evidence claimed but request has no screenshot attachment",
+        )
+    ss_text = (screenshot_text or "").strip()
+    allow_vision_ss = has_screenshot and not ss_text
+
+    if not has_screenshot and (not text or not _SLEEP_WORD_RE.search(text)):
+        return _rej("not_sleep_statement", "text", "the user's words do not talk about sleeping or waking")
     try:
-        start, end = _opt_dt(raw.get("start")), _opt_dt(raw.get("end"))
+        start = _opt_dt(raw.get("start"))
     except ValueError as exc:
-        return None, str(exc)
+        return _rej("invalid_time_format", "start", str(exc))
+    try:
+        end = _opt_dt(raw.get("end"))
+    except ValueError as exc:
+        return _rej("invalid_time_format", "end", str(exc))
     duration = raw.get("duration_min")
     if duration not in (None, ""):
         try:
             duration = int(duration)
         except (TypeError, ValueError):
-            return None, "duration_min must be an integer"
+            return _rej("invalid_duration", "duration_min", "duration_min must be an integer")
     else:
         duration = None
 
     ep = SleepEpisode(subject_id=subject_id, event_id=event_id, index=index, wake_date="",
                       observed_at=observed_at, source_text=text, source_message_id=message_id)
 
-    # Stated parts must be literally in the user's words; anything else is inferred.
+    # Stated parts must be literally in the user's words; screenshot values require
+    # caller-verified screenshot provenance (and match OCR text if supplied).
     if start is not None:
-        ep.start_at, ep.start_basis = start, STATED if _clock_stated(start, text) else None
-        if ep.start_basis is None:
-            if str(raw.get("start_basis")) == STATED:
-                return None, f"sleep start {_local(start):%H:%M} is not in the user's words"
+        ep.start_at = start
+        if _clock_stated(start, text):
+            ep.start_basis = STATED
+        elif ss_text and _clock_stated(start, ss_text):
+            ep.start_basis = SCREENSHOT
+        elif allow_vision_ss:
+            ep.start_basis = SCREENSHOT
+        else:
+            if str(raw.get("start_basis")) in (STATED, SCREENSHOT) or bool(ss_text):
+                return _rej(
+                    "unmentioned_clock_time",
+                    "start",
+                    f"sleep start {_local(start):%H:%M} is not in the user's words",
+                )
             ep.start_basis = INFERRED
     if end is not None:
-        ep.end_at, ep.end_basis = end, STATED if _clock_stated(end, text) else None
-        if ep.end_basis is None:
-            if str(raw.get("end_basis")) == STATED:
-                return None, f"wake time {_local(end):%H:%M} is not in the user's words"
+        ep.end_at = end
+        if _clock_stated(end, text):
+            ep.end_basis = STATED
+        elif ss_text and _clock_stated(end, ss_text):
+            ep.end_basis = SCREENSHOT
+        elif allow_vision_ss:
+            ep.end_basis = SCREENSHOT
+        else:
+            if str(raw.get("end_basis")) in (STATED, SCREENSHOT) or bool(ss_text):
+                return _rej(
+                    "unmentioned_clock_time",
+                    "end",
+                    f"wake time {_local(end):%H:%M} is not in the user's words",
+                )
             ep.end_basis = INFERRED
     if duration is not None:
         if duration in duration_mentions(text):
             ep.duration_min, ep.duration_basis = duration, STATED
+        elif ss_text and duration in duration_mentions(ss_text):
+            ep.duration_min, ep.duration_basis = duration, SCREENSHOT
+        elif allow_vision_ss:
+            ep.duration_min, ep.duration_basis = duration, SCREENSHOT
         elif start is None or end is None:
-            return None, f"duration {duration} min is not in the user's words"
+            return _rej(
+                "unmentioned_duration",
+                "duration_min",
+                f"duration {duration} min is not in the user's words",
+            )
         # with both ends known a mismatching duration is simply dropped
 
     # "我刚醒" with no time: the wake is (about) now.
     # Not when the user named a clock the item left out ("十二点不到醒了" said at 03:19 is not a wake at 03:19).
-    if infer and ep.end_at is None and ep.duration_min is None and re.search(r"醒|起床|起来", text) \
-            and not clock_mentions(text):
+    if infer and ep.end_at is None and ep.duration_min is None and not claims_ss \
+            and re.search(r"醒|起床|起来", text or "") and not clock_mentions(text):
         ep.end_at, ep.end_basis = observed_at, INFERRED
     if ep.end_at is None and ep.start_at is None and ep.duration_min is None:
-        return None, "no sleep time, wake time or duration"
+        return _rej("missing_required_field", "start,end,duration_min", "no sleep time, wake time or duration")
 
     # A missing start may come from the silence before the wake (marked inferred).
     if infer and ep.start_at is None and ep.duration_min is None and ep.end_at is not None and activity_times:
@@ -268,15 +377,15 @@ def validate_episode(raw: Dict[str, Any], *, subject_id: str, event_id: str, ind
 
     # Plausibility (live reports cover the last two days).
     latest_ok = observed_at + END_SLACK
-    for t in (ep.start_at, ep.end_at):
+    for fname, t in (("start", ep.start_at), ("end", ep.end_at)):
         if t is not None and (t > latest_ok or t < observed_at - MAX_LOOKBACK):
-            return None, f"{_local(t):%m-%d %H:%M} is outside the last two days of this message"
+            return _rej("out_of_range", fname, f"{_local(t):%m-%d %H:%M} is outside the last two days of this message")
     if ep.start_at and ep.end_at:
         span = ep.end_at - ep.start_at
         if span < MIN_EPISODE or span > MAX_EPISODE:
-            return None, "sleep must last between 10 minutes and 20 hours"
+            return _rej("out_of_range", "start,end", "sleep must last between 10 minutes and 20 hours")
     if ep.duration_min is not None and not 10 <= ep.duration_min <= 20 * 60:
-        return None, "sleep must last between 10 minutes and 20 hours"
+        return _rej("out_of_range", "duration_min", "sleep must last between 10 minutes and 20 hours")
 
     if ep.end_at is not None:
         ep.wake_date = _local(ep.end_at).date().isoformat()
@@ -285,16 +394,39 @@ def validate_episode(raw: Dict[str, Any], *, subject_id: str, event_id: str, ind
         try:
             wd = date.fromisoformat(wake_date)
         except ValueError:
-            return None, "wake_date (YYYY-MM-DD) is required when the wake time is unknown"
+            return _rej("missing_required_field", "wake_date", "wake_date (YYYY-MM-DD) is required when the wake time is unknown")
         today = _local(observed_at).date()
         if not today - timedelta(days=2) <= wd <= today:
-            return None, "wake_date must be within the last two days"
+            return _rej("out_of_range", "wake_date", "wake_date must be within the last two days")
         ep.wake_date = wd.isoformat()
         if ep.start_at is not None and ep.duration_min is not None:
             ep.end_at = ep.start_at + timedelta(minutes=ep.duration_min)
             ep.end_basis = INFERRED
             ep.wake_date = _local(ep.end_at).date().isoformat()
-    return ep, ""
+    return ep, None
+
+
+def validate_episode(raw: Dict[str, Any], *, subject_id: str, event_id: str, index: int,
+                     text: str, observed_at: datetime, message_id: str = "",
+                     activity_times: Optional[List[datetime]] = None,
+                     infer: bool = True,
+                     has_screenshot: bool = False,
+                     screenshot_text: str = "") -> Tuple[Optional[SleepEpisode], str]:
+    """Return (episode, "") or (None, reason)."""
+    ep, err = validate_episode_detailed(
+        raw,
+        subject_id=subject_id,
+        event_id=event_id,
+        index=index,
+        text=text,
+        observed_at=observed_at,
+        message_id=message_id,
+        activity_times=activity_times,
+        infer=infer,
+        has_screenshot=has_screenshot,
+        screenshot_text=screenshot_text,
+    )
+    return ep, "" if err is None else err["reason"]
 
 
 def daily_payload(subject_id: str, wake_date: str, episodes: List[SleepEpisode]) -> Optional[Dict[str, Any]]:
@@ -326,7 +458,7 @@ def replaces(new: SleepEpisode, old: SleepEpisode) -> bool:
     return new.rank() >= old.rank()
 
 
-_IMPORT_BASES = {"原话": STATED, "台账": STATED, "日记": STATED, "推理": INFERRED}
+_IMPORT_BASES = {"原话": STATED, "台账": STATED, "日记": STATED, "截图": SCREENSHOT, "推理": INFERRED}
 
 
 def history_episode(raw: Dict[str, Any], *, subject_id: str, event_id: str, index: int) -> SleepEpisode:
