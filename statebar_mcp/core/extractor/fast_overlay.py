@@ -194,8 +194,9 @@ class FastOverlayExtractor:
             if not m:
                 break
             key, value = _find_symptom(m.group(1))
-            resolved_keys.add(key)
-            add(ObservationType.RESOLVE, "health", key, "resolved")
+            if key not in resolved_keys:
+                resolved_keys.add(key)
+                add(ObservationType.RESOLVE, "health", key, "resolved")
             resolve_surface = _mask(resolve_surface, m.span())
 
         # 5. symptom active with explicit body part (strict first-person current self-report gate)
