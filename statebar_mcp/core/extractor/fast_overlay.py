@@ -15,7 +15,7 @@ Design:
 from __future__ import annotations
 
 import re
-from typing import List, Optional
+from typing import Any, Dict, List, Optional
 
 from ..models import (
     Certainty,
@@ -23,6 +23,11 @@ from ..models import (
     ObservationType,
     Source,
     TimeExpr,
+)
+from .activity_emotion_guard import (
+    extract_self_activities,
+    extract_self_emotion_resolutions,
+    extract_self_emotions,
 )
 from .symptom_guard import (
     BODY_ALT as _BODY_ALT,
@@ -134,6 +139,7 @@ class FastOverlayExtractor:
             value: str,
             time_expr: str = TimeExpr.NOW,
             certainty: str = Certainty.CONFIRMED,
+            details: Optional[Dict[str, Any]] = None,
         ) -> None:
             found.append(
                 Observation(
@@ -149,6 +155,7 @@ class FastOverlayExtractor:
                     observed_at=observed_at,
                     confidence=1.0,
                     raw_payload=text,
+                    details=dict(details) if details else {},
                 )
             )
 
@@ -205,7 +212,19 @@ class FastOverlayExtractor:
                 continue
             add(ObservationType.SYMPTOM, "health", key, "active")
 
-        # 6. generic symptom resolution / improvement (no body part; reconciler
+        # 6. emotion resolution / improvement (before generic symptom resolve so
+        #    "心情好多了" resolves emotion rather than an unrelated physical symptom)
+        emotion_resolutions = extract_self_emotion_resolutions(remaining)
+        for emo_key, emo_val in emotion_resolutions:
+            add(ObservationType.RESOLVE, "emotion", emo_key, emo_val)
+        if emotion_resolutions:
+            resolve_surface = re.sub(
+                r"(?:心情|情绪)(?:好多了|好些了|好点了|平复了|稳住了)",
+                " ",
+                resolve_surface,
+            )
+
+        # 7. generic symptom resolution / improvement (no body part; reconciler
         #    targets the most recent active symptom — R7/R8)
         m = _RESOLVE_GENERIC_RESOLVED.search(resolve_surface)
         if m:
@@ -217,7 +236,7 @@ class FastOverlayExtractor:
                 add(ObservationType.RESOLVE, "health", "", "improving")
                 resolve_surface = _mask(resolve_surface, m.span())
 
-        # 7. medication taken
+        # 8. medication taken
         m = _MEDICATION.search(remaining)
         if m:
             add(
@@ -228,6 +247,28 @@ class FastOverlayExtractor:
                 time_expr=TimeExpr.TODAY,
             )
             remaining = _mask(remaining, m.span())
+
+        # 9. explicit first-person ongoing / just-completed activity
+        for act_key, act_val, act_details in extract_self_activities(remaining):
+            add(
+                ObservationType.ACTIVITY,
+                "activity",
+                act_key,
+                act_val,
+                time_expr=TimeExpr.NOW,
+                details=act_details,
+            )
+
+        # 10. explicit first-person current emotion
+        for emo_key, emo_val, emo_details in extract_self_emotions(remaining):
+            add(
+                ObservationType.EMOTION,
+                "emotion",
+                emo_key,
+                emo_val,
+                time_expr=TimeExpr.NOW,
+                details=emo_details,
+            )
 
         # index observations in rule order (0, 1, 2, ...)
         for i, obs in enumerate(found):

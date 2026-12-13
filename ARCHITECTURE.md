@@ -40,10 +40,11 @@ flowchart TB
 ## 2. Interface contracts
 
 **MCP tools** ([`contract.py`](statebar_mcp/transports/contract.py)): `user_state.observe`,
-`user_state.snapshot`, `user_state.context_candidates`, `user_state.get_state`, `user_state.health`.
+`user_state.snapshot`, `user_state.context_candidates`, `user_state.get_state`, `user_state.health`
+(plus `user_state.sleep` and `user_state.observations` dispatch on `Contract.call`).
 
 **REST** ([`rest.py`](statebar_mcp/transports/rest.py)): `GET /v1/health`, `/v1/snapshot`,
-`/v1/context-candidates`, `/v1/state`, `/v1/sleep`, `/v1/sleep/audit`; `POST /v1/observe`,
+`/v1/context-candidates`, `/v1/state`, `/v1/observations`, `/v1/sleep`, `/v1/sleep/audit`; `POST /v1/observe`,
 `/v1/sleep/import`, `/v1/sleep/supersede`, `/v1/sleep/restore`.
 
 | Rule | Behaviour |

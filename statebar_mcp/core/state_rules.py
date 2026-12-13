@@ -16,6 +16,11 @@ from __future__ import annotations
 
 from typing import List, Tuple
 
+from .extractor.activity_emotion_guard import (
+    VALENCE_NEGATIVE,
+    VALENCE_POSITIVE,
+    emotion_valence,
+)
 from .models import Certainty, Observation, SourceType, State, StateStatus
 
 # (category, key) pairs that cannot both be current.
@@ -75,6 +80,30 @@ PLAN_LIFECYCLE = (
     StateStatus.SUPERSEDED,  # reschedule: the old window episode is superseded
 )
 SYMPTOM_LIFECYCLE = (StateStatus.ACTIVE, StateStatus.IMPROVING, StateStatus.RESOLVED)
+ACTIVITY_LIFECYCLE = (
+    StateStatus.ACTIVE,
+    StateStatus.COMPLETED,
+    StateStatus.CANCELLED,
+    StateStatus.SUPERSEDED,
+    StateStatus.EXPIRED,
+)
+EMOTION_LIFECYCLE = (
+    StateStatus.ACTIVE,
+    StateStatus.IMPROVING,
+    StateStatus.RESOLVED,
+    StateStatus.SUPERSEDED,
+    StateStatus.EXPIRED,
+)
+
+
+def emotions_conflict(key_a: str, key_b: str) -> bool:
+    """True when two emotion keys have strictly opposing affective valence
+    (positive vs negative). Orthogonal energy/somatic states (e.g. tired, bored)
+    do not conflict with positive or negative emotions."""
+    if not key_a or not key_b or key_a == key_b:
+        return False
+    va, vb = emotion_valence(key_a), emotion_valence(key_b)
+    return {va, vb} == {VALENCE_NEGATIVE, VALENCE_POSITIVE}
 
 
 def validate_transition(state: State, to_status: str) -> bool:
@@ -88,4 +117,8 @@ def validate_transition(state: State, to_status: str) -> bool:
         return to_status in PLAN_LIFECYCLE
     if state.category == "health" and state.key != "medication":
         return to_status in SYMPTOM_LIFECYCLE
+    if state.category == "activity":
+        return to_status in ACTIVITY_LIFECYCLE
+    if state.category == "emotion":
+        return to_status in EMOTION_LIFECYCLE
     return True  # conservative principle: don't block unknown relations

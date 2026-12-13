@@ -20,6 +20,7 @@ from typing import Any, Dict, List, Optional
 class ObservationType:
     PLAN = "plan"
     ACTIVITY = "activity"
+    EMOTION = "emotion"
     SYMPTOM = "symptom"
     SLEEP = "sleep"
     AWAKE = "awake"
@@ -27,7 +28,7 @@ class ObservationType:
     RESOLVE = "resolve"
     STATE = "state"
 
-    ALL = {PLAN, ACTIVITY, SYMPTOM, SLEEP, AWAKE, CANCEL, RESOLVE, STATE}
+    ALL = {PLAN, ACTIVITY, EMOTION, SYMPTOM, SLEEP, AWAKE, CANCEL, RESOLVE, STATE}
 
 
 class SourceType:
@@ -161,6 +162,21 @@ class Source:
         )
 
 
+def _parse_details(raw: Any) -> Dict[str, Any]:
+    if isinstance(raw, dict):
+        return dict(raw)
+    if isinstance(raw, str) and raw.strip():
+        import json
+
+        try:
+            parsed = json.loads(raw)
+            if isinstance(parsed, dict):
+                return parsed
+        except (ValueError, TypeError):
+            pass
+    return {}
+
+
 @dataclass
 class Observation:
     subject_id: str
@@ -176,6 +192,7 @@ class Observation:
     confidence: float = 1.0
     raw_payload: str = ""
     observation_index: int = 0
+    details: Dict[str, Any] = field(default_factory=dict)
     # Transient, never persisted: True when this observation is a REPLAY of
     # a persisted-but-unreconciled leftover (crash recovery). Replay mode
     # applies stricter conflict rules: a state already touched by a DIFFERENT
@@ -198,6 +215,7 @@ class Observation:
             "observed_at": dt_to_iso(self.observed_at),
             "confidence": self.confidence,
             "raw_payload": self.raw_payload,
+            "details": dict(self.details),
         }
 
     @classmethod
@@ -216,6 +234,7 @@ class Observation:
             observed_at=parse_dt(data.get("observed_at", utc_now().isoformat())),
             confidence=float(data.get("confidence", 1.0)),
             raw_payload=str(data.get("raw_payload", "")),
+            details=_parse_details(data.get("details") if "details" in data else data.get("details_json")),
         )
 
     def clone(self, **overrides: Any) -> "Observation":
@@ -253,6 +272,7 @@ class State:
     # ("<event_id>:<observation_index>"). Replaying the SAME observation is
     # a no-op (crash-recovery idempotency) — never duplicate transitions.
     last_observation_key: str = ""
+    details: Dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -272,6 +292,7 @@ class State:
             "updated_at": dt_to_iso(self.updated_at),
             "last_observed_at": dt_to_iso(self.last_observed_at),
             "last_observation_key": self.last_observation_key,
+            "details": dict(self.details),
         }
 
     @classmethod
@@ -293,6 +314,7 @@ class State:
             updated_at=parse_dt(data.get("updated_at") or utc_now().isoformat()),
             last_observed_at=parse_dt(data.get("last_observed_at") or utc_now().isoformat()),
             last_observation_key=str(data.get("last_observation_key", "") or ""),
+            details=_parse_details(data.get("details") if "details" in data else data.get("details_json")),
         )
 
 
@@ -466,6 +488,7 @@ class TransitionIntent:
     relevant_until: Optional[datetime] = None
     followup_relevant: Optional[bool] = None
     snapshot_priority: int = 0
+    details: Optional[Dict[str, Any]] = None
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -480,6 +503,7 @@ class TransitionIntent:
             "value": self.value,
             "status": self.status,
             "certainty": self.certainty,
+            "details": dict(self.details) if self.details else {},
         }
 
 
@@ -491,6 +515,7 @@ class SnapshotItem:
     value: str = ""
     status: str = ""
     source_state_id: str = ""
+    details: Dict[str, Any] = field(default_factory=dict)
 
     def render(self) -> str:
         return f"- {self.text}"
@@ -522,6 +547,7 @@ class Snapshot:
                     "status": i.status,
                     # the state behind the line, so the console can open its history
                     "state_id": i.source_state_id,
+                    "details": dict(i.details),
                 }
                 for i in self.items
             ],

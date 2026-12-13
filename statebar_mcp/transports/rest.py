@@ -6,6 +6,7 @@ Stdlib-only HTTP server exposing the frozen Contract:
     GET  /v1/snapshot            ?subject_id=&query=
     GET  /v1/context-candidates  ?subject_id=
     GET  /v1/state               ?subject_id=&category=&key=
+    GET  /v1/observations        ?subject_id=&category=&key=&since=&limit=  (fine-grained activity/emotion timeline)
     GET  /v1/sleep               ?subject_id=&since=YYYY-MM-DD  (reported sleep episodes)
     GET  /v1/sleep/audit         ?subject_id=&since=&episode_id=  (manual corrections, newest first)
     POST /v1/sleep/supersede     {"subject_id","episode_id","reason","actor"}  (reason required)
@@ -228,6 +229,8 @@ class _Handler(BaseHTTPRequestHandler):
                 self._send_json(200, self.contract.context_candidates(params))
             elif path == "/v1/state":
                 self._send_json(200, self.contract.get_state(params))
+            elif path == "/v1/observations":
+                self._send_json(200, self.contract.observations(params))
             elif path == "/v1/sleep":
                 self._send_json(200, self.contract.sleep(params))
             elif path == "/v1/sleep/audit":

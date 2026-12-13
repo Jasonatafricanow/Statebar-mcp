@@ -66,6 +66,7 @@ CREATE TABLE IF NOT EXISTS observations (
     certainty          TEXT NOT NULL DEFAULT 'confirmed',
     confidence         REAL NOT NULL DEFAULT 1.0,
     raw_payload        TEXT NOT NULL DEFAULT '',
+    details_json       TEXT NOT NULL DEFAULT '{}',
     created_at         TEXT NOT NULL,
     reconciled         INTEGER NOT NULL DEFAULT 0,
     UNIQUE (subject_id, event_id, observation_index)
@@ -90,7 +91,8 @@ CREATE TABLE IF NOT EXISTS states (
     created_at            TEXT NOT NULL,
     updated_at            TEXT NOT NULL,
     last_observed_at      TEXT NOT NULL,
-    last_observation_key  TEXT NOT NULL DEFAULT ''
+    last_observation_key  TEXT NOT NULL DEFAULT '',
+    details_json          TEXT NOT NULL DEFAULT '{}'
 );
 
 CREATE INDEX IF NOT EXISTS idx_states_subject
@@ -239,6 +241,10 @@ class SQLiteStore:
             self._conn.execute(
                 "ALTER TABLE observations ADD COLUMN time_expression TEXT NOT NULL DEFAULT ''"
             )
+        if "details_json" not in obs_cols:
+            self._conn.execute(
+                "ALTER TABLE observations ADD COLUMN details_json TEXT NOT NULL DEFAULT '{}'"
+            )
         sleep_cols = {row["name"] for row in self._conn.execute("PRAGMA table_info(sleep_episodes)")}
         if "offset_min" not in sleep_cols:
             self._conn.execute("ALTER TABLE sleep_episodes ADD COLUMN offset_min INTEGER NOT NULL DEFAULT 480")
@@ -246,6 +252,10 @@ class SQLiteStore:
         if "last_observation_key" not in state_cols:
             self._conn.execute(
                 "ALTER TABLE states ADD COLUMN last_observation_key TEXT NOT NULL DEFAULT ''"
+            )
+        if "details_json" not in state_cols:
+            self._conn.execute(
+                "ALTER TABLE states ADD COLUMN details_json TEXT NOT NULL DEFAULT '{}'"
             )
         # Backfill the applied-observation tombstone table from existing
         # evidence: observations already marked reconciled were applied by
@@ -360,8 +370,8 @@ class SQLiteStore:
                     "INSERT OR IGNORE INTO observations "
                     "(subject_id, event_id, observation_index, type, category, key, value, "
                     " source_type, source_platform, source_session_id, source_message_id, "
-                    " observed_at, time_expression, certainty, confidence, raw_payload, created_at) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    " observed_at, time_expression, certainty, confidence, raw_payload, details_json, created_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (
                         obs.subject_id,
                         obs.event_id,
@@ -379,6 +389,7 @@ class SQLiteStore:
                         obs.certainty,
                         obs.confidence,
                         obs.raw_payload,
+                        json.dumps(obs.details or {}, ensure_ascii=False, sort_keys=True),
                         _iso(utc_now()),
                     ),
                 )
@@ -454,6 +465,51 @@ class SQLiteStore:
             ).fetchall()
         return [self._obs_from_row(dict(r)) for r in rows]
 
+    def get_observation_by_id(self, obs_id: int) -> Optional[Observation]:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM observations WHERE id=?", (obs_id,)
+            ).fetchone()
+        return self._obs_from_row(dict(row)) if row else None
+
+    def get_observation_by_key(
+        self, subject_id: str, event_id: str, observation_index: int
+    ) -> Optional[Observation]:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM observations "
+                "WHERE subject_id=? AND event_id=? AND observation_index=?",
+                (subject_id, event_id, observation_index),
+            ).fetchone()
+        return self._obs_from_row(dict(row)) if row else None
+
+    def get_observations_filtered(
+        self,
+        subject_id: str,
+        *,
+        since: str = "",
+        categories: Optional[List[str]] = None,
+        key: str = "",
+        limit: int = 200,
+    ) -> List[Observation]:
+        sql = "SELECT * FROM observations WHERE subject_id=?"
+        args: List[Any] = [subject_id]
+        if since:
+            sql += " AND observed_at >= ?"
+            args.append(since)
+        if categories:
+            placeholders = ",".join("?" * len(categories))
+            sql += f" AND category IN ({placeholders})"
+            args.extend(categories)
+        if key:
+            sql += " AND key=?"
+            args.append(key)
+        sql += " ORDER BY observed_at DESC, id DESC LIMIT ?"
+        args.append(max(1, min(int(limit), 500)))
+        with self._lock:
+            rows = self._conn.execute(sql, args).fetchall()
+        return [self._obs_from_row(dict(r)) for r in rows]
+
     def get_observation_id(
         self, subject_id: str, event_id: str, observation_index: int
     ) -> Optional[int]:
@@ -469,6 +525,15 @@ class SQLiteStore:
 
     @staticmethod
     def _obs_from_row(row: Dict[str, Any]) -> Observation:
+        details: Dict[str, Any] = {}
+        raw_details = row.get("details_json")
+        if isinstance(raw_details, str) and raw_details.strip():
+            try:
+                parsed = json.loads(raw_details)
+                if isinstance(parsed, dict):
+                    details = parsed
+            except (ValueError, TypeError):
+                pass
         return Observation(
             subject_id=row["subject_id"],
             event_id=row["event_id"],
@@ -488,6 +553,7 @@ class SQLiteStore:
             observed_at=parse_dt(row["observed_at"]),
             confidence=row["confidence"],
             raw_payload=row["raw_payload"],
+            details=details,
         )
 
     def get_activity_times(self, subject_id: str, since: datetime) -> List[datetime]:
@@ -509,6 +575,33 @@ class SQLiteStore:
                 "SELECT * FROM states WHERE subject_id=? ORDER BY updated_at DESC",
                 (subject_id,),
             ).fetchall()
+        return [State.from_dict(dict(r)) for r in rows]
+
+    def get_states_filtered(
+        self,
+        subject_id: str,
+        *,
+        since: str = "",
+        categories: Optional[List[str]] = None,
+        key: str = "",
+        limit: int = 200,
+    ) -> List[State]:
+        sql = "SELECT * FROM states WHERE subject_id=?"
+        args: List[Any] = [subject_id]
+        if since:
+            sql += " AND last_observed_at >= ?"
+            args.append(since)
+        if categories:
+            placeholders = ",".join("?" * len(categories))
+            sql += f" AND category IN ({placeholders})"
+            args.extend(categories)
+        if key:
+            sql += " AND key=?"
+            args.append(key)
+        sql += " ORDER BY last_observed_at DESC, updated_at DESC LIMIT ?"
+        args.append(max(1, min(int(limit), 500)))
+        with self._lock:
+            rows = self._conn.execute(sql, args).fetchall()
         return [State.from_dict(dict(r)) for r in rows]
 
     def get_state(self, subject_id: str, category: str, key: str) -> Optional[State]:
@@ -541,8 +634,8 @@ class SQLiteStore:
                 "(state_id, subject_id, category, key, value, status, certainty, "
                 " valid_from, valid_until, relevant_until, followup_relevant, "
                 " snapshot_priority, created_at, updated_at, last_observed_at, "
-                " last_observation_key) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                " last_observation_key, details_json) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     state.state_id,
                     state.subject_id,
@@ -560,6 +653,7 @@ class SQLiteStore:
                     _iso(state.updated_at),
                     _iso(state.last_observed_at),
                     state.last_observation_key,
+                    json.dumps(state.details or {}, ensure_ascii=False, sort_keys=True),
                 ),
             )
             self._commit_if_needed()
