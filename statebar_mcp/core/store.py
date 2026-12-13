@@ -18,7 +18,7 @@ import logging
 import sqlite3
 import threading
 from contextlib import contextmanager
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -700,6 +700,44 @@ class SQLiteStore:
         with self._lock:
             rows = self._conn.execute(sql + " ORDER BY id DESC LIMIT ?", args + [limit]).fetchall()
         return [dict(r) for r in rows]
+
+    def has_recent_symptom_report(
+        self,
+        subject_id: str,
+        key: str,
+        status: str,
+        at: datetime,
+        window_seconds: int = 300,
+    ) -> bool:
+        """Return True if an identical (subject, symptom key, status) report already
+        exists within ±window_seconds of ``at`` without an intervening status change."""
+        lo = _iso(at - timedelta(seconds=window_seconds))
+        hi = _iso(at + timedelta(seconds=window_seconds))
+        target_ts = parse_dt(_iso(at))
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT at, payload_json FROM life_reports "
+                "WHERE subject_id=? AND kind='symptom' AND at >= ? AND at <= ? ORDER BY at",
+                (subject_id, lo, hi),
+            ).fetchall()
+        nearby = []
+        for r in rows:
+            try:
+                p = json.loads(r["payload_json"])
+            except Exception:
+                continue
+            if p.get("key") != key:
+                continue
+            nearby.append((parse_dt(r["at"]), p.get("status")))
+        for r_at, r_status in nearby:
+            if r_status != status:
+                continue
+            if r_at == target_ts:
+                return True
+            t_lo, t_hi = (r_at, target_ts) if r_at <= target_ts else (target_ts, r_at)
+            if not any(o_status != status and t_lo <= o_at <= t_hi for o_at, o_status in nearby):
+                return True
+        return False
 
     def insert_report(self, report) -> bool:
         """Keep a checked dose/workout report; a replayed event is a no-op (False)."""

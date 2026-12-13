@@ -102,3 +102,20 @@ def test_a_family_members_symptom_goes_to_their_timeline_not_the_users(svc):
               [{"type": "sleep", "who": "小宝", "category": "sleep", "key": "sleeping", "value": "preparing_sleep",
                 "certainty": "confirmed", "time_expression": "now", "raw_payload": ""}])
     assert out["family_rejected"]
+
+
+def test_duplicate_symptom_within_short_window_is_deduped_across_fast_and_host(svc):
+    service, posted = svc
+    t0 = at("2026-12-06T23:20")
+    # Message mentioning headache twice + host re-emitting the same headache active + follow-up repeat 2 min later.
+    say(service, "h1", "我今天头疼，而且头痛得很厉害", t0)
+    say(service, "h1", "我今天头疼，而且头痛得很厉害", t0,
+        [{"type": "symptom", "category": "health", "key": "headache", "value": "active",
+          "certainty": "confirmed", "time_expression": "now", "raw_payload": "头疼"}])
+    say(service, "h2", "头疼", at("2026-12-06T23:22"))
+    sent = [b for u, b in posted if u.endswith("symptom-webhook")]
+    assert [(b["symptom"], b["status"]) for b in sent] == [("头疼", "active")]
+    # Explicit resolve within 5 minutes still goes through, and duplicate resolve in same message sends once.
+    say(service, "h3", "头不疼了，头已经好了", at("2026-12-06T23:24"))
+    sent = [b for u, b in posted if u.endswith("symptom-webhook")]
+    assert [(b["symptom"], b["status"]) for b in sent] == [("头疼", "active"), ("头疼", "resolved")]

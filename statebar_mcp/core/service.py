@@ -869,6 +869,8 @@ class UserStateService:
             return
         if not self.health_sync.wants(state.subject_id):
             return
+        if self.store.has_recent_symptom_report(state.subject_id, state.key, state.status, obs.observed_at):
+            return
         parts = [p for p, k, _ in SYMPTOM_LEXICON if k == state.key]  # 喉咙 / 嗓子: the word the user used
         part = next((p for p in parts if p in (obs.raw_payload or "")), parts[0] if parts else "")
         label = (part + ("不舒服" if "discomfort" in state.key else "疼")) if part else "不舒服"
