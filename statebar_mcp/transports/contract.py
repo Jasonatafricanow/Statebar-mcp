@@ -52,13 +52,27 @@ TOOLS: List[Dict[str, Any]] = [
                 },
                 "source": {
                     "type": "object",
-                    "description": "Provenance: type (conversation|diary|health|assistant_question), platform, session_id, message_id",
+                    "description": "Provenance: type (conversation|diary|health|assistant_question|screenshot), platform, session_id, message_id",
                     "properties": {
                         "type": {"type": "string"},
                         "platform": {"type": "string"},
                         "session_id": {"type": "string"},
                         "message_id": {"type": "string"},
+                        "has_screenshot": {"type": "boolean"},
                     },
+                },
+                "has_screenshot": {
+                    "type": "boolean",
+                    "description": "True when the caller's message includes a user-supplied screenshot/image",
+                },
+                "screenshot_text": {
+                    "type": "string",
+                    "description": "Optional caller-supplied OCR/extracted text from attached screenshots",
+                },
+                "attachments": {
+                    "type": "array",
+                    "items": {"type": "object"},
+                    "description": "Optional caller-supplied attachments (e.g. [{type:'screenshot', ocr_text:'...'}])",
                 },
             },
             "required": ["subject_id", "event_id", "text"],
@@ -152,13 +166,17 @@ class Contract:
     # -- typed handlers --------------------------------------------------------
 
     def observe(self, args: Dict[str, Any]) -> Dict[str, Any]:
+        attachments = args.get("attachments")
+        if attachments is not None:
+            if not isinstance(attachments, list) or len(attachments) > 10:
+                raise ContractError("attachments must be a list of at most 10 items")
         observations = args.get("observations")
+        request = ObserveRequest.from_dict(args)
         if observations is not None:
             if not isinstance(observations, list) or len(observations) > 20:
                 raise ContractError("observations must be a list of at most 20 items")
-            if not str(args.get("text") or "").strip():
-                raise ContractError("observations require text (the user's original words)")
-        request = ObserveRequest.from_dict(args)
+            if not str(args.get("text") or "").strip() and not request.has_screenshot_evidence():
+                raise ContractError("observations require text (the user's original words) or screenshot evidence")
         return self.service.observe(request)
 
     def snapshot(self, args: Dict[str, Any]) -> Dict[str, Any]:

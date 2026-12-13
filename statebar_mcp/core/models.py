@@ -40,8 +40,9 @@ class SourceType:
     # language semantics of what was said.
     INTERACTION = "interaction"
     SYSTEM = "system"
+    SCREENSHOT = "screenshot"
 
-    ALL = {CONVERSATION, DIARY, HEALTH, ASSISTANT_QUESTION, INTERACTION, SYSTEM}
+    ALL = {CONVERSATION, DIARY, HEALTH, ASSISTANT_QUESTION, INTERACTION, SYSTEM, SCREENSHOT}
 
 
 class Certainty:
@@ -322,6 +323,32 @@ class StateTransition:
 # ---------------------------------------------------------------------------
 
 
+import re
+
+_SCREENSHOT_TAG_RE = re.compile(
+    r"(?:\[(?:截图|图片|照片|screenshot|image|photo)\]|<(?:screenshot|image|photo)>)",
+    re.IGNORECASE,
+)
+
+
+def _normalize_attachments(raw: Any) -> List[Dict[str, Any]]:
+    if not isinstance(raw, list):
+        return []
+    out: List[Dict[str, Any]] = []
+    for item in raw:
+        if isinstance(item, str) and item.strip():
+            out.append({"type": item.strip().lower()})
+        elif isinstance(item, dict):
+            out.append(dict(item))
+    return out
+
+
+def _is_image_attachment(att: Dict[str, Any]) -> bool:
+    kind = str(att.get("type") or att.get("kind") or "").strip().lower()
+    mime = str(att.get("mime_type") or att.get("media_type") or "").strip().lower()
+    return kind in ("screenshot", "image", "photo") or mime.startswith("image/")
+
+
 @dataclass
 class ObserveRequest:
     subject_id: str
@@ -333,16 +360,65 @@ class ObserveRequest:
     # When present, the host's own model did the extraction as part of its normal inference;
     # statebar still validates them against `text` and reconciles them. None = classic observe.
     observations: Optional[List[Dict[str, Any]]] = None
+    # Caller-trusted screenshot/image provenance (never inferred from model-supplied raw_payload).
+    attachments: List[Dict[str, Any]] = field(default_factory=list)
+    has_screenshot: bool = False
+    screenshot_text: str = ""
+
+    def has_screenshot_evidence(self) -> bool:
+        """True when the caller attached a screenshot/image (structured provenance or gateway tag)."""
+        if self.has_screenshot or self.source.type == SourceType.SCREENSHOT:
+            return True
+        if (self.screenshot_text or "").strip():
+            return True
+        if any(_is_image_attachment(att) for att in self.attachments):
+            return True
+        return bool(_SCREENSHOT_TAG_RE.search(self.text or ""))
+
+    def effective_screenshot_text(self) -> str:
+        """Caller-provided OCR/extracted text from attached screenshots, if any."""
+        parts: List[str] = []
+        if (self.screenshot_text or "").strip():
+            parts.append(self.screenshot_text.strip())
+        for att in self.attachments:
+            if not _is_image_attachment(att):
+                continue
+            for key in ("ocr_text", "screenshot_text", "text", "caption"):
+                val = str(att.get(key) or "").strip()
+                if val:
+                    parts.append(val)
+        return "\n".join(parts)
 
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> "ObserveRequest":
+        raw_source = data.get("source")
+        src_dict = raw_source if isinstance(raw_source, dict) else {}
+        has_ss = bool(
+            data.get("has_screenshot")
+            or data.get("has_image")
+            or src_dict.get("has_screenshot")
+            or src_dict.get("has_image")
+        )
+        ss_text = str(
+            data.get("screenshot_text")
+            or data.get("ocr_text")
+            or src_dict.get("screenshot_text")
+            or src_dict.get("ocr_text")
+            or ""
+        )
+        raw_attachments = data.get("attachments")
+        if raw_attachments is None and isinstance(src_dict.get("attachments"), list):
+            raw_attachments = src_dict.get("attachments")
         return cls(
             subject_id=str(data["subject_id"]),
             event_id=str(data["event_id"]),
             text=str(data.get("text", "")),
-            source=Source.from_dict(data.get("source")),
+            source=Source.from_dict(raw_source),
             observed_at=parse_dt(data.get("observed_at") or utc_now().isoformat()),
             observations=data.get("observations"),
+            attachments=_normalize_attachments(raw_attachments),
+            has_screenshot=has_ss,
+            screenshot_text=ss_text,
         )
 
 

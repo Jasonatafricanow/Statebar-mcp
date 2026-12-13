@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import hashlib
 import re
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from ..models import (
     Certainty,
@@ -116,7 +116,7 @@ def _has_any(patterns, text: str) -> bool:
     return any(p.search(text) for p in patterns)
 
 
-def _semantic_admission_ok(
+def _semantic_admission_check(
     obs_type: str,
     category: str,
     key: str,
@@ -124,13 +124,10 @@ def _semantic_admission_ok(
     source_text: str,
     *,
     is_self: bool = True,
-) -> bool:
+) -> Optional[Dict[str, str]]:
     """Conservative truth gate for high-impact sleep/wake and health symptoms.
 
-    Mentioning a state name, questioning it, quoting dialogue/jokes, describing
-    an app/history, or asking why a field exists is not evidence that the state
-    is true. For these high-impact domains we require an explicit current-state
-    assertion in the authoritative user message.
+    Returns ``None`` when admitted, or ``{code, field, reason}`` when rejected.
     """
     sleep_domain = (
         category == "sleep"
@@ -139,19 +136,39 @@ def _semantic_admission_ok(
     )
     if sleep_domain:
         if not source_text:
-            return False
+            return {
+                "code": "sleep_assertion_required",
+                "field": "text",
+                "reason": "sleep/awake state requires an explicit current-state assertion in the user's words",
+            }
 
         wants_awake = obs_type == ObservationType.AWAKE or key == "awake"
         wants_sleep = obs_type == ObservationType.SLEEP or key in ("sleep", "sleeping")
 
         if wants_awake:
-            return _has_any(_AWAKE_ASSERTION_PATTERNS, source_text)
+            if _has_any(_AWAKE_ASSERTION_PATTERNS, source_text):
+                return None
+            return {
+                "code": "sleep_assertion_required",
+                "field": "type",
+                "reason": "awake state requires an explicit current wake assertion in the user's words",
+            }
         if wants_sleep:
-            return _has_any(_SLEEP_ASSERTION_PATTERNS, source_text)
+            if _has_any(_SLEEP_ASSERTION_PATTERNS, source_text):
+                return None
+            return {
+                "code": "sleep_assertion_required",
+                "field": "type",
+                "reason": "sleep state requires an explicit current sleep assertion in the user's words",
+            }
 
         # Unknown sleep-domain state shapes are observation-only noise, not
         # canonical evidence.
-        return False
+        return {
+            "code": "sleep_assertion_required",
+            "field": "key",
+            "reason": f"unsupported sleep-domain observation {key!r}",
+        }
 
     health_symptom = (
         obs_type == ObservationType.SYMPTOM
@@ -163,14 +180,44 @@ def _semantic_admission_ok(
         )
     )
     if health_symptom:
-        return symptom_guard.validate_symptom_admission(
+        if symptom_guard.validate_symptom_admission(
             source_text, key=key, is_self=is_self
-        )
+        ):
+            return None
+        return {
+            "code": "symptom_guard_rejected",
+            "field": "key",
+            "reason": f"symptom {key or obs_type!r} is not supported as an active assertion in the user's words",
+        }
 
     if obs_type == ObservationType.RESOLVE and category == "health":
-        return symptom_guard.is_valid_resolve_text(source_text)
+        if symptom_guard.is_valid_resolve_text(source_text):
+            return None
+        return {
+            "code": "resolve_guard_rejected",
+            "field": "type",
+            "reason": "symptom resolve statement is not valid declarative text",
+        }
 
-    return True
+    return None
+
+
+def _semantic_admission_ok(
+    obs_type: str,
+    category: str,
+    key: str,
+    value: str,
+    source_text: str,
+    *,
+    is_self: bool = True,
+) -> bool:
+    """Backwards-compatible boolean wrapper around ``_semantic_admission_check``."""
+    return (
+        _semantic_admission_check(
+            obs_type, category, key, value, source_text, is_self=is_self
+        )
+        is None
+    )
 
 
 def normalize_key(raw: Any, fallback_type: str, text: str) -> str:
@@ -190,7 +237,7 @@ def normalize_key(raw: Any, fallback_type: str, text: str) -> str:
     return slug
 
 
-def validate_observation(
+def validate_observation_detailed(
     raw: Dict[str, Any],
     subject_id: str,
     event_id: str,
@@ -200,20 +247,37 @@ def validate_observation(
     source_text: str = "",
     *,
     is_self: bool = True,
-) -> Optional[Observation]:
+) -> Tuple[Optional[Observation], Optional[Dict[str, str]]]:
+    """Validate one observation dict, returning ``(Observation, None)`` or ``(None, rejection)``."""
     if not isinstance(raw, dict):
-        return None
+        return None, {
+            "code": "invalid_item",
+            "field": "",
+            "reason": "observation must be an object",
+        }
 
     obs_type = str(raw.get("type", "")).strip().lower()
     if obs_type not in _VALID_TYPES:
-        return None
+        return None, {
+            "code": "invalid_type",
+            "field": "type",
+            "reason": f"invalid observation type {obs_type!r}",
+        }
 
     certainty_raw = raw.get("certainty")
     if certainty_raw is None:
-        return None
+        return None, {
+            "code": "invalid_certainty",
+            "field": "certainty",
+            "reason": "certainty is required",
+        }
     certainty = str(certainty_raw).strip().lower()
     if certainty not in _VALID_CERTAINTIES:
-        return None
+        return None, {
+            "code": "invalid_certainty",
+            "field": "certainty",
+            "reason": f"invalid certainty {certainty!r}",
+        }
 
     time_expr = str(raw.get("time_expression", TimeExpr.UNSPECIFIED)).strip().lower()
     if time_expr not in _VALID_TIME:
@@ -227,8 +291,11 @@ def validate_observation(
     category = str(raw.get("category", "") or "").strip()
     value = str(raw.get("value", "") or "").strip()
 
-    if not _semantic_admission_ok(obs_type, category, key, value, text, is_self=is_self):
-        return None
+    rejection = _semantic_admission_check(
+        obs_type, category, key, value, text, is_self=is_self
+    )
+    if rejection is not None:
+        return None, rejection
 
     try:
         confidence = float(raw.get("confidence", 1.0))
@@ -236,21 +303,82 @@ def validate_observation(
         confidence = 1.0
     confidence = max(0.0, min(1.0, confidence))
 
-    return Observation(
-        subject_id=subject_id,
-        event_id=event_id,
-        observation_index=index,
-        type=obs_type,
-        category=category,
-        key=key,
-        value=value,
-        certainty=certainty,
-        time_expression=time_expr,
-        source=source,  # provenance is caller-owned, never LLM-owned
-        observed_at=observed_at,
-        confidence=confidence,
-        raw_payload=text,
+    return (
+        Observation(
+            subject_id=subject_id,
+            event_id=event_id,
+            observation_index=index,
+            type=obs_type,
+            category=category,
+            key=key,
+            value=value,
+            certainty=certainty,
+            time_expression=time_expr,
+            source=source,  # provenance is caller-owned, never LLM-owned
+            observed_at=observed_at,
+            confidence=confidence,
+            raw_payload=text,
+        ),
+        None,
     )
+
+
+def validate_observation(
+    raw: Dict[str, Any],
+    subject_id: str,
+    event_id: str,
+    source: Source,
+    observed_at,
+    index: int,
+    source_text: str = "",
+    *,
+    is_self: bool = True,
+) -> Optional[Observation]:
+    obs, _ = validate_observation_detailed(
+        raw,
+        subject_id,
+        event_id,
+        source,
+        observed_at,
+        index,
+        source_text=source_text,
+        is_self=is_self,
+    )
+    return obs
+
+
+def validate_observations_detailed(
+    payload: Any,
+    subject_id: str,
+    event_id: str,
+    source: Source,
+    observed_at,
+    start_index: int = 0,
+    source_text: str = "",
+    *,
+    is_self: bool = True,
+) -> Tuple[List[Observation], List[Tuple[int, Any, Dict[str, str]]]]:
+    """Validate a payload into ``(accepted_observations, [(pos, raw_item, rejection), ...])``."""
+    if not isinstance(payload, list):
+        return [], []
+    out: List[Observation] = []
+    rejected: List[Tuple[int, Any, Dict[str, str]]] = []
+    for i, item in enumerate(payload):
+        obs, err = validate_observation_detailed(
+            item,
+            subject_id,
+            event_id,
+            source,
+            observed_at,
+            start_index + i,
+            source_text=source_text,
+            is_self=is_self,
+        )
+        if obs is not None:
+            out.append(obs)
+        elif err is not None:
+            rejected.append((i, item, err))
+    return out, rejected
 
 
 def validate_observations(
@@ -265,22 +393,16 @@ def validate_observations(
     is_self: bool = True,
 ) -> List[Observation]:
     """Validate an LLM payload (list of dicts) into Observations."""
-    if not isinstance(payload, list):
-        return []
-    out: List[Observation] = []
-    for i, item in enumerate(payload):
-        obs = validate_observation(
-            item,
-            subject_id,
-            event_id,
-            source,
-            observed_at,
-            start_index + i,
-            source_text=source_text,
-            is_self=is_self,
-        )
-        if obs is not None:
-            out.append(obs)
+    out, _ = validate_observations_detailed(
+        payload,
+        subject_id,
+        event_id,
+        source,
+        observed_at,
+        start_index=start_index,
+        source_text=source_text,
+        is_self=is_self,
+    )
     return out
 
 
