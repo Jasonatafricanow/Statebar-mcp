@@ -122,7 +122,8 @@ class Reconciler:
     def _create(self, obs: Observation, category: str, key: str, value: str,
                 status: str, certainty: str, valid_from: datetime,
                 valid_until: datetime, relevant_until: datetime,
-                followup_relevant: bool, priority: int) -> State:
+                followup_relevant: bool, priority: int,
+                details: Optional[Dict] = None) -> State:
         now = self._now()
         return State(
             subject_id=obs.subject_id,
@@ -140,6 +141,7 @@ class Reconciler:
             updated_at=now,
             last_observed_at=obs.observed_at,
             last_observation_key=self._obs_key(obs),
+            details=dict(details) if details else {},
         )
 
     def _transition(self, state: State, to_status: str, reason: str,
@@ -201,6 +203,7 @@ class Reconciler:
         valid_until: Optional[datetime] = None,
         relevant_until: Optional[datetime] = None,
         followup_relevant: Optional[bool] = None,
+        details: Optional[Dict] = None,
         reason: str,
         evidence: Optional[List[str]] = None,
     ) -> bool:
@@ -216,7 +219,13 @@ class Reconciler:
                 obs_key, state.state_id,
             )
             return False
-        if obs.is_replay and obs.observed_at <= state.last_observed_at:
+        same_event_host_enrich = (
+            obs.event_id.endswith("#host")
+            and obs.observed_at == state.last_observed_at
+            and state.last_observation_key.startswith(f"{obs.event_id[:-5]}:")
+            and (status is None or status == state.status)
+        )
+        if obs.is_replay and obs.observed_at <= state.last_observed_at and not same_event_host_enrich:
             # ambiguous legacy replay: a DIFFERENT observation at the same-or-
             # later semantic time already owns this state — never roll back.
             logger.debug(
@@ -248,6 +257,8 @@ class Reconciler:
             state.relevant_until = relevant_until
         if followup_relevant is not None:
             state.followup_relevant = followup_relevant
+        if details is not None:
+            state.details = dict(details)
         state.updated_at = self._now()
         state.last_observed_at = obs.observed_at
         state.last_observation_key = obs_key
@@ -369,6 +380,7 @@ class Reconciler:
                     intent.certainty, intent.valid_from or obs.observed_at,
                     valid_until, intent.relevant_until or valid_until,
                     bool(intent.followup_relevant), intent.snapshot_priority,
+                    details=intent.details,
                 )
                 self._apply(
                     new,
@@ -397,6 +409,10 @@ class Reconciler:
                         intent.followup_relevant is not None
                         and intent.followup_relevant != target.followup_relevant
                     )
+                    or (
+                        intent.details is not None
+                        and intent.details != target.details
+                    )
                 )
                 if intent.status and intent.status != target.status:
                     # status-changing UPDATE also goes through the legality
@@ -413,6 +429,7 @@ class Reconciler:
                         valid_until=intent.valid_until,
                         relevant_until=intent.relevant_until,
                         followup_relevant=intent.followup_relevant,
+                        details=intent.details,
                         reason=intent.reason,
                         evidence=intent.evidence,
                     ):
@@ -590,36 +607,11 @@ class Reconciler:
         changed.append(new)
         return changed
 
-    # -- R4 : activity completed (activity states only; the plan-completion
-    #    half of R4 is owned by the inference engine → PLAN_LIFECYCLE) --------
-
-    def _r4_completed(self, obs: Observation, states: List[State]) -> List[State]:
-        existing = self._latest_for_key_any_category(states, obs.key)
-        if existing is not None and existing.status not in StateStatus.TERMINAL:
-            if obs.observed_at < existing.last_observed_at:
-                return []
-            if self._mutate(existing, obs, status=StateStatus.COMPLETED, reason="R4 activity re-completed"):
-                return [existing]
-            return []
-        if self._is_stale_creation(obs, states, obs.key):
-            return []
-        relevant_until = lifecycle.relevant_until_for_activity(obs.observed_at)
-        valid_until = obs.observed_at + timedelta(hours=lifecycle.TTL_DEFAULT_HOURS)
-        category = obs.category or "activity"
-        new = self._create(
-            obs, category, obs.key, obs.value or "completed", StateStatus.COMPLETED,
-            Certainty.CONFIRMED, obs.observed_at, valid_until, relevant_until, False, 2,
-        )
-        self._apply(new, self._transition(new, new.status, "R4 activity completed (recent)", obs))
-        return [new]
-
-# Plan observations (PLAN/CANCEL) and symptom observations (SYMPTOM/RESOLVE)
-# are owned by the Inference Engine (PLAN_LIFECYCLE / SYMPTOM_LIFECYCLE);
-# their V1 handlers were migrated and deleted. R9 (evidence precedence) is
-# also inference-owned (_infer_r9, unified for every observation type).
+# Plan (PLAN_LIFECYCLE), symptom (SYMPTOM_LIFECYCLE), activity
+# (ACTIVITY_LIFECYCLE), emotion (EMOTION_LIFECYCLE), and R9 are owned by
+# TransitionPlanner; only explicit sleep/awake remain in V1 handlers.
 _RULE_HANDLERS: Dict[str, object] = {
     ObservationType.AWAKE: lambda rec, obs, states: rec._r1_awake(obs, states),
     ObservationType.SLEEP: lambda rec, obs, states: rec._r2_sleep(obs, states),
-    ObservationType.ACTIVITY: lambda rec, obs, states: rec._r4_completed(obs, states),
-    # ObservationType.STATE is intentionally unmapped: conservative principle.
+    # ObservationType.STATE with unknown categories stays unmapped: conservative principle.
 }

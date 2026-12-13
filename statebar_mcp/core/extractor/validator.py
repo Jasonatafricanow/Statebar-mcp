@@ -26,7 +26,7 @@ from ..models import (
     SourceType,
     TimeExpr,
 )
-from . import symptom_guard
+from . import activity_emotion_guard, symptom_guard
 
 _SLUG_RE = re.compile(r"[^a-z0-9_]+")
 
@@ -42,6 +42,7 @@ _KNOWN_KEYS = {
     "吃饭": "meal",
     "午饭": "lunch",
     "晚饭": "dinner",
+    "做饭": "cooking",
     "吃药": "medication",
     "胃": "stomach_pain",
     "胃疼": "stomach_pain",
@@ -53,10 +54,50 @@ _KNOWN_KEYS = {
     "工作": "work",
     "加班": "overtime_work",
     "开会": "meeting",
+    "开车": "driving",
+    "通勤": "commuting",
     "出差": "business_trip",
     "旅行": "travel",
     "看书": "reading",
+    "学习": "studying",
     "写代码": "coding",
+    "带娃": "parenting",
+    "陪娃": "parenting",
+    "购物": "shopping",
+    "逛街": "shopping",
+    "看电影": "watching",
+    "看剧": "watching",
+    "休息": "resting",
+    "家务": "housework",
+    # emotions
+    "焦虑": "anxious",
+    "紧张": "anxious",
+    "压力大": "stressed",
+    "压力": "stressed",
+    "烦躁": "frustrated",
+    "烦": "frustrated",
+    "郁闷": "frustrated",
+    "生气": "angry",
+    "愤怒": "angry",
+    "难过": "sad",
+    "伤心": "sad",
+    "低落": "sad",
+    "委屈": "sad",
+    "崩溃": "overwhelmed",
+    "孤单": "lonely",
+    "累": "tired",
+    "疲惫": "tired",
+    "困": "tired",
+    "无聊": "bored",
+    "开心": "happy",
+    "高兴": "happy",
+    "兴奋": "excited",
+    "激动": "excited",
+    "平静": "calm",
+    "放松": "calm",
+    "安心": "calm",
+    "轻松": "relieved",
+    "释怀": "relieved",
 }
 
 _VALID_TYPES = ObservationType.ALL
@@ -199,6 +240,38 @@ def _semantic_admission_check(
             "reason": "symptom resolve statement is not valid declarative text",
         }
 
+    if obs_type == ObservationType.EMOTION or category in ("emotion", "mood"):
+        is_resolve = obs_type == ObservationType.RESOLVE or value in ("improving", "resolved")
+        if activity_emotion_guard.validate_emotion_admission(
+            source_text, key=key, value=value, is_resolve=is_resolve
+        ):
+            return None
+        return {
+            "code": "emotion_guard_rejected",
+            "field": "key",
+            "reason": f"emotion {key or obs_type!r} is not supported as an active self-reported emotion in the user's words",
+        }
+
+    if obs_type == ObservationType.ACTIVITY and category == "activity":
+        if activity_emotion_guard.validate_activity_admission(
+            source_text, category=category, value=value
+        ):
+            return None
+        return {
+            "code": "activity_guard_rejected",
+            "field": "key",
+            "reason": f"activity {key or obs_type!r} is not supported as an active assertion in the user's words",
+        }
+
+    if obs_type == ObservationType.RESOLVE and category == "activity":
+        if symptom_guard.is_valid_resolve_text(source_text):
+            return None
+        return {
+            "code": "resolve_guard_rejected",
+            "field": "type",
+            "reason": "activity resolve statement is not valid declarative text",
+        }
+
     return None
 
 
@@ -288,14 +361,42 @@ def validate_observation_detailed(
     # validator callers/tests that do not provide source_text.
     text = str(source_text or raw.get("raw_payload", "") or "")
     key = normalize_key(raw.get("key"), obs_type, text)
-    category = str(raw.get("category", "") or "").strip()
+    category = str(raw.get("category", "") or "").strip().lower()
     value = str(raw.get("value", "") or "").strip()
+
+    # Canonicalize emotion/mood and typed state observations.
+    if category == "mood":
+        category = "emotion"
+    if obs_type == ObservationType.EMOTION and not category:
+        category = "emotion"
+    if obs_type == ObservationType.STATE and category == "emotion":
+        obs_type = ObservationType.EMOTION
+    elif obs_type == ObservationType.STATE and category == "activity":
+        obs_type = ObservationType.ACTIVITY
+    if obs_type == ObservationType.ACTIVITY and not category:
+        category = "activity"
 
     rejection = _semantic_admission_check(
         obs_type, category, key, value, text, is_self=is_self
     )
     if rejection is not None:
         return None, rejection
+
+    details: Dict[str, Any] = {}
+    if obs_type == ObservationType.EMOTION and value not in ("improving", "resolved"):
+        details = activity_emotion_guard.build_emotion_details(raw, text, key)
+        if not value or value.lower() in ("active", "present"):
+            value = details["intensity"]
+    elif obs_type == ObservationType.ACTIVITY and category == "activity":
+        details = activity_emotion_guard.build_activity_details(raw, text, value)
+        if not value:
+            value = details["phase"]
+    elif isinstance(raw.get("details"), dict):
+        details = {
+            str(k)[:40]: v
+            for k, v in raw["details"].items()
+            if isinstance(v, (str, int, float, bool))
+        }
 
     try:
         confidence = float(raw.get("confidence", 1.0))
@@ -318,6 +419,7 @@ def validate_observation_detailed(
             observed_at=observed_at,
             confidence=confidence,
             raw_payload=text,
+            details=details,
         ),
         None,
     )
@@ -411,13 +513,14 @@ Given ONE user message, output ONLY a JSON array of state observations. No prose
 
 Schema per observation:
 {
-  "type": "plan | activity | symptom | sleep | awake | cancel | resolve | state",
-  "category": "planning | health | activity | sleep | ...",
-  "key": "stable lowercase english slug, e.g. calligraphy / stomach_pain / swimming / medication",
-  "value": "short english value, e.g. tentative plan content, 'completed', 'improving'",
+  "type": "plan | activity | emotion | symptom | sleep | awake | cancel | resolve | state",
+  "category": "planning | health | activity | emotion | sleep | ...",
+  "key": "stable lowercase english slug, e.g. calligraphy / coding / meeting / anxious / tired / stomach_pain",
+  "value": "short value, e.g. 'in_progress' / 'completed' for activity, 'mild' / 'moderate' / 'high' for emotion, 'improving' / 'resolved'",
   "certainty": "confirmed | planned | tentative | estimated | inferred",
   "time_expression": "morning | afternoon | evening | tonight | now | today | tomorrow | unspecified",
   "confidence": 0.0-1.0,
+  "details": {"phase": "in_progress|completed", "detail": "optional", "intensity": "mild|moderate|high", "trigger": "optional"},
   "raw_payload": "the original sentence"
 }
 
@@ -428,21 +531,28 @@ Rules (hard):
    "下午去写书法"    -> type plan, certainty planned
    "下午可能去写书法" -> type plan, certainty tentative
    "下午三点去写书法" -> type plan, certainty planned, value "3pm calligraphy"
-3. "算了，不去了" -> type cancel. "今天去游泳了" -> type activity, key swimming, value completed.
+3. "算了，不去了" -> type cancel.
+   Ongoing activity: "我在开会" -> type activity, category activity, key meeting, value in_progress.
+   Completed activity: "今天去游泳了" / "开完会了" -> type activity, category activity, key swimming/meeting, value completed.
 4. "胃有点疼" -> type symptom, key stomach_pain, value active.
    "好多了" -> type resolve, key stomach_pain, value improving (only if a symptom exists;
    otherwise omit). "不疼了" -> value resolved.
-5. "我刚睡醒" -> type awake, key awake. "我要睡了" -> type sleep, key sleeping, value preparing_sleep.
-6. Every observation must carry the original sentence in raw_payload.
-7. If nothing state-worthy, output [].
-8. Mention is NOT assertion. A state word used as a topic, field name, quoted
+5. Emotions: ONLY emit when the user explicitly expresses their own current mood/feeling.
+   "有点焦虑，担心明天汇报" -> type emotion, category emotion, key anxious, value mild, details {"intensity":"mild","trigger":"担心明天汇报"}.
+   "心情好多了" -> type resolve, category emotion, value improving.
+   "不烦了" -> type resolve, category emotion, key frustrated, value resolved.
+   Never emit emotion from meta-talk ("记录心情和睡眠的 App"), quotes, jokes, questions, or third-person mentions.
+6. "我刚睡醒" -> type awake, key awake. "我要睡了" -> type sleep, key sleeping, value preparing_sleep.
+7. Every observation must carry the original sentence in raw_payload.
+8. If nothing state-worthy, output [].
+9. Mention is NOT assertion. A state word used as a topic, field name, quoted
    text, correction, negation, historical record, app feature, or question is
    not evidence that the state is currently true.
-9. For sleep/awake, emit an observation only when the user explicitly states
-   their own current transition/state (e.g. "我要睡了", "我刚睡醒"). Never infer
-   current sleep from "睡眠记录", "为什么还有 sleeping", "我没说我睡了",
-   "昨天睡了三个小时", or quoted/reported speech.
-10. For health symptoms, emit confirmed active symptom ONLY when the user
+10. For sleep/awake, emit an observation only when the user explicitly states
+    their own current transition/state (e.g. "我要睡了", "我刚睡醒"). Never infer
+    current sleep from "睡眠记录", "为什么还有 sleeping", "我没说我睡了",
+    "昨天睡了三个小时", or quoted/reported speech.
+11. For health symptoms, emit confirmed active symptom ONLY when the user
     explicitly self-reports their own current discomfort (e.g. "我今天头疼得厉害",
     "胃有点疼"). Never emit from quoted lines, forwarded jokes/group chats
     ("问我膝盖痛不痛"), pure questions ("我现在膝盖疼吗？"), negations, or

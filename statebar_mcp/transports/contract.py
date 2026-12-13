@@ -204,6 +204,23 @@ class Contract:
         )
         return {"subject_id": subject_id, "states": states}
 
+    def observations(self, args: Dict[str, Any]) -> Dict[str, Any]:
+        subject_id = str(args.get("subject_id") or "")
+        if not subject_id:
+            raise ContractError("subject_id is required")
+        limit_raw = args.get("limit", 200)
+        try:
+            limit = int(limit_raw) if limit_raw not in (None, "") else 200
+        except (TypeError, ValueError):
+            raise ContractError("limit must be an integer")
+        return self.service.get_fine_observations(
+            subject_id,
+            since=str(args.get("since") or ""),
+            category=str(args.get("category") or ""),
+            key=str(args.get("key") or ""),
+            limit=limit,
+        )
+
     def sleep(self, args: Dict[str, Any]) -> Dict[str, Any]:
         subject_id = str(args.get("subject_id") or "")
         if not subject_id:
@@ -253,6 +270,7 @@ class Contract:
             "user_state.snapshot": self.snapshot,
             "user_state.context_candidates": self.context_candidates,
             "user_state.get_state": self.get_state,
+            "user_state.observations": self.observations,
             "user_state.health": self.health,
             "user_state.sleep": self.sleep,
         }.get(tool_name)

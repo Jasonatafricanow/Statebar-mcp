@@ -37,9 +37,40 @@ _KEY_LABELS = {
     "medication": "medication",
     "swimming": "swam",
     "running": "ran",
+    "gym": "gym",
+    "exercise": "exercise",
     "calligraphy": "calligraphy",
     "work": "work",
+    "overtime_work": "overtime work",
+    "meeting": "meeting",
+    "coding": "coding",
+    "driving": "driving",
+    "commuting": "commuting",
     "meal": "meal",
+    "cooking": "cooking",
+    "reading": "reading",
+    "studying": "studying",
+    "parenting": "parenting",
+    "shopping": "shopping",
+    "watching": "watching",
+    "resting": "resting",
+    "business_trip": "business trip",
+    "travel": "travel",
+    "housework": "housework",
+    # emotions
+    "anxious": "anxious",
+    "stressed": "stressed",
+    "frustrated": "frustrated",
+    "angry": "angry",
+    "sad": "sad",
+    "overwhelmed": "overwhelmed",
+    "lonely": "lonely",
+    "tired": "tired",
+    "bored": "bored",
+    "happy": "happy",
+    "excited": "excited",
+    "calm": "calm",
+    "relieved": "relieved",
 }
 
 # Chinese query aliases → keys, so a Chinese query can surface states whose
@@ -48,6 +79,8 @@ _QUERY_ALIASES: Dict[str, str] = {
     "书法": "calligraphy",
     "写字": "calligraphy",
     "游泳": "swimming",
+    "跑步": "running",
+    "健身": "gym",
     "胃": "stomach_pain",
     "肚子": "abdominal_pain",
     "头疼": "headache",
@@ -61,8 +94,42 @@ _QUERY_ALIASES: Dict[str, str] = {
     "药": "medication",
     "吃饭": "meal",
     "饭": "meal",
+    "做饭": "cooking",
     "运动": "exercise",
     "工作": "work",
+    "加班": "overtime_work",
+    "开会": "meeting",
+    "代码": "coding",
+    "开车": "driving",
+    "通勤": "commuting",
+    "看书": "reading",
+    "学习": "studying",
+    "带娃": "parenting",
+    "陪娃": "parenting",
+    "出差": "business_trip",
+    "焦虑": "anxious",
+    "紧张": "anxious",
+    "压力": "stressed",
+    "烦": "frustrated",
+    "郁闷": "frustrated",
+    "生气": "angry",
+    "难过": "sad",
+    "伤心": "sad",
+    "低落": "sad",
+    "崩溃": "overwhelmed",
+    "孤单": "lonely",
+    "累": "tired",
+    "疲惫": "tired",
+    "困": "tired",
+    "无聊": "bored",
+    "开心": "happy",
+    "高兴": "happy",
+    "兴奋": "excited",
+    "平静": "calm",
+    "放松": "calm",
+    "轻松": "relieved",
+    "情绪": "emotion",
+    "心情": "emotion",
 }
 
 # Terminal states that may briefly stay conversational (relevant_until).
@@ -136,7 +203,7 @@ class SnapshotBuilder:
         today = subjective(now)
 
         def _snapshot_eligible(s: State) -> bool:
-            if s.category == "health":
+            if s.category in ("health", "emotion"):
                 if s.certainty != Certainty.CONFIRMED:
                     return False
             elif s.certainty not in _EXPLICIT_SNAPSHOT_CERTAINTIES:
@@ -219,8 +286,30 @@ class SnapshotBuilder:
             text = f"{prefix}{label} plan: {status}"
         elif category == "activity":
             label = _KEY_LABELS.get(key, key)
-            when = "today" if subjective(state.valid_from) == today else "recently"
-            text = f"{label} {when}" if status == StateStatus.COMPLETED else f"{label}: {status}"
+            details = state.details or {}
+            detail = str(details.get("detail") or "").strip()
+            dur = details.get("duration_min")
+            if status == StateStatus.COMPLETED:
+                when = "today" if subjective(state.valid_from) == today else "recently"
+                suffix = f" ({dur}min)" if dur else (f" ({detail})" if detail else "")
+                text = f"{label} {when}{suffix}"
+            elif status == StateStatus.ACTIVE:
+                active_label = "swimming" if key == "swimming" else ("running" if key == "running" else label)
+                suffix = f" ({detail})" if detail else ""
+                text = f"{active_label}: in progress{suffix}"
+            else:
+                text = f"{label}: {status}"
+        elif category == "emotion":
+            label = _KEY_LABELS.get(key, key)
+            details = state.details or {}
+            intensity = str(details.get("intensity") or state.value or "").strip()
+            trigger = str(details.get("trigger") or "").strip()
+            if status == StateStatus.IMPROVING:
+                text = f"mood: {label} (improving)"
+            else:
+                level = f" ({intensity})" if intensity in ("mild", "moderate", "high") else ""
+                tail = f" — {trigger}" if trigger else ""
+                text = f"mood: {label}{level}{tail}"
         elif category == "health":
             label = _KEY_LABELS.get(key, key)
             text = f"{label}: {status}"
@@ -228,7 +317,8 @@ class SnapshotBuilder:
             label = _KEY_LABELS.get(key, key)
             text = f"{label}: {status}" if status else label
         return SnapshotItem(text=text, category=category, key=key, value=state.value,
-                            status=status, source_state_id=state.state_id)
+                            status=status, source_state_id=state.state_id,
+                            details=dict(state.details or {}))
 
     def _query_score(self, query: str, state: State) -> int:
         score = 0

@@ -32,6 +32,14 @@ from datetime import timedelta
 from typing import List, Optional, Tuple
 
 from . import lifecycle, state_rules
+from .extractor.activity_emotion_guard import (
+    ACTIVITY_PHASE_ACTIVE,
+    ACTIVITY_PHASE_COMPLETED,
+    FOLLOWUP_EMOTIONS,
+    INTENSITY_MODERATE,
+    emotion_valence,
+    is_completed_activity_value,
+)
 from .models import (
     Certainty,
     IntentAction,
@@ -40,7 +48,9 @@ from .models import (
     SourceType,
     State,
     StateStatus,
+    TimeExpr,
     TransitionIntent,
+    dt_to_iso,
     utc_now,
 )
 
@@ -87,16 +97,16 @@ class TransitionPlanner:
             return self._infer_interaction(obs, states) + r9, True
         if obs.type in (ObservationType.PLAN, ObservationType.CANCEL):
             return self._infer_plan(obs, states) + r9, True
+        if obs.type == ObservationType.EMOTION or (
+            obs.type == ObservationType.RESOLVE and obs.category == "emotion"
+        ):
+            return self._infer_emotion(obs, states) + r9, True
+        if obs.type == ObservationType.RESOLVE and obs.category == "activity":
+            return self._infer_activity(obs, states) + r9, True
         if obs.type in (ObservationType.SYMPTOM, ObservationType.RESOLVE):
             return self._infer_symptom(obs, states) + r9, True
         if obs.type == ObservationType.ACTIVITY:
-            # partial ownership: only the plan-completion half. When no
-            # active plan is targeted, V1 R4 keeps creating activity states
-            # (handled=False) while the R9 intents still apply.
-            intents = self._infer_plan_completion(obs, states)
-            if intents:
-                return intents + r9, True
-            return r9, False
+            return self._infer_activity(obs, states) + r9, True
         return r9, False
 
     def _infer_r9(
@@ -359,7 +369,7 @@ class TransitionPlanner:
         target completes the plan (PLAN_LIFECYCLE → completed)."""
         plan = self._plan_target(obs, states)
         if plan is None:
-            return []  # not owned — V1 R4 keeps creating activity states
+            return []
         return [
             TransitionIntent(
                 action=IntentAction.UPDATE,
@@ -372,6 +382,369 @@ class TransitionPlanner:
                 certainty="",  # no certainty change (see CANCEL intent)
             )
         ]
+
+    # -- fine-grained activity slice (ACTIVITY_LIFECYCLE) ---------------------
+
+    @staticmethod
+    def _active_activity_target(obs: Observation, states: List[State]) -> Optional[State]:
+        acts = [
+            s for s in states
+            if s.category == "activity" and s.status == StateStatus.ACTIVE
+        ]
+        if obs.key:
+            matches = [s for s in acts if s.key == obs.key]
+            return max(matches, key=lambda s: s.updated_at) if matches else None
+        return max(acts, key=lambda s: s.updated_at) if acts else None
+
+    @staticmethod
+    def _latest_for_key_any_category(states: List[State], key: str) -> Optional[State]:
+        matches = [s for s in states if s.key == key]
+        if not matches:
+            return None
+        return max(matches, key=lambda s: s.updated_at)
+
+    def _infer_activity(self, obs: Observation, states: List[State]) -> List[TransitionIntent]:
+        """Fine-grained activity lifecycle: supports both ongoing (ACTIVE)
+        activities with details and completed (COMPLETED) activities, plus
+        R4 plan completion when an active plan matches the key."""
+        evidence = [f"{obs.event_id}:{obs.observation_index}"]
+        intents: List[TransitionIntent] = []
+
+        # Explicit resolution of an ongoing activity -> COMPLETED
+        if obs.type == ObservationType.RESOLVE:
+            target = self._active_activity_target(obs, states)
+            if target is None:
+                return intents
+            merged = {
+                **target.details,
+                **(obs.details or {}),
+                "phase": ACTIVITY_PHASE_COMPLETED,
+                "ended_at": dt_to_iso(obs.observed_at),
+            }
+            intents.append(
+                TransitionIntent(
+                    action=IntentAction.UPDATE,
+                    reason="activity completed via resolve (ACTIVITY_LIFECYCLE)",
+                    evidence=evidence,
+                    target_state_id=target.state_id,
+                    target_category=target.category,
+                    target_key=target.key,
+                    value=ACTIVITY_PHASE_COMPLETED,
+                    status=StateStatus.COMPLETED,
+                    certainty="",
+                    relevant_until=lifecycle.relevant_until_for_activity(obs.observed_at),
+                    details=merged,
+                )
+            )
+            plan = self._plan_target(obs.clone(key=target.key), states)
+            if plan is not None:
+                intents.append(
+                    TransitionIntent(
+                        action=IntentAction.UPDATE,
+                        reason="R4 plan completed (PLAN_LIFECYCLE)",
+                        evidence=evidence,
+                        target_state_id=plan.state_id,
+                        target_category=plan.category,
+                        target_key=plan.key,
+                        status=StateStatus.COMPLETED,
+                        certainty="",
+                    )
+                )
+            return intents
+
+        completed = is_completed_activity_value(obs.value, obs.details)
+        category = obs.category or "activity"
+
+        if completed:
+            plan_intents = self._infer_plan_completion(obs, states) if category == "activity" else []
+            active_act = self._active_activity_target(obs, states) if category == "activity" else None
+            if plan_intents:
+                intents.extend(plan_intents)
+                if active_act is not None and obs.observed_at >= active_act.last_observed_at:
+                    merged = {
+                        **active_act.details,
+                        **(obs.details or {}),
+                        "phase": ACTIVITY_PHASE_COMPLETED,
+                        "ended_at": dt_to_iso(obs.observed_at),
+                    }
+                    intents.append(
+                        TransitionIntent(
+                            action=IntentAction.UPDATE,
+                            reason="activity completed (ACTIVITY_LIFECYCLE)",
+                            evidence=evidence,
+                            target_state_id=active_act.state_id,
+                            target_category=active_act.category,
+                            target_key=active_act.key,
+                            value=obs.value or ACTIVITY_PHASE_COMPLETED,
+                            status=StateStatus.COMPLETED,
+                            certainty="",
+                            relevant_until=lifecycle.relevant_until_for_activity(obs.observed_at),
+                            details=merged,
+                        )
+                    )
+                return intents
+
+            existing = (
+                active_act
+                if active_act is not None
+                else self._latest_for_key_any_category(states, obs.key)
+            )
+            if existing is not None and existing.status not in StateStatus.TERMINAL:
+                if obs.observed_at < existing.last_observed_at:
+                    return intents
+                merged = dict(existing.details)
+                if obs.details:
+                    merged.update(obs.details)
+                if existing.category == "activity":
+                    merged["phase"] = ACTIVITY_PHASE_COMPLETED
+                    merged["ended_at"] = dt_to_iso(obs.observed_at)
+                intents.append(
+                    TransitionIntent(
+                        action=IntentAction.UPDATE,
+                        reason="R4 activity completed (ACTIVITY_LIFECYCLE)",
+                        evidence=evidence,
+                        target_state_id=existing.state_id,
+                        target_category=existing.category,
+                        target_key=existing.key,
+                        value=obs.value or existing.value or ACTIVITY_PHASE_COMPLETED,
+                        status=StateStatus.COMPLETED,
+                        certainty="",
+                        relevant_until=lifecycle.relevant_until_for_activity(obs.observed_at),
+                        details=merged,
+                    )
+                )
+                return intents
+
+            relevant_until = lifecycle.relevant_until_for_activity(obs.observed_at)
+            valid_until = obs.observed_at + timedelta(hours=lifecycle.TTL_DEFAULT_HOURS)
+            details = dict(obs.details or {})
+            if category == "activity" and "phase" not in details:
+                details["phase"] = ACTIVITY_PHASE_COMPLETED
+            intents.append(
+                TransitionIntent(
+                    action=IntentAction.ESTABLISH,
+                    reason="R4 activity completed (recent)",
+                    evidence=evidence,
+                    category=category,
+                    key=obs.key,
+                    value=obs.value or ACTIVITY_PHASE_COMPLETED,
+                    status=StateStatus.COMPLETED,
+                    certainty=obs.certainty,
+                    valid_from=obs.observed_at,
+                    valid_until=valid_until,
+                    relevant_until=relevant_until,
+                    followup_relevant=False,
+                    snapshot_priority=2,
+                    details=details,
+                )
+            )
+            return intents
+
+        # Ongoing (in_progress / active) activity
+        if obs.time_expression in (
+            TimeExpr.MORNING, TimeExpr.AFTERNOON, TimeExpr.EVENING, TimeExpr.TONIGHT, TimeExpr.TODAY
+        ):
+            _, valid_until, _ = lifecycle.semantic_window(
+                obs.time_expression,
+                obs.observed_at,
+                self._now(),
+                hours_ttl=lifecycle.TTL_ACTIVITY_ACTIVE_HOURS,
+                day_anchor=self._day_anchor(obs),
+            )
+        else:
+            valid_until = obs.observed_at + timedelta(hours=lifecycle.TTL_ACTIVITY_ACTIVE_HOURS)
+
+        existing_act = self._active_activity_target(obs, states)
+        if existing_act is not None:
+            if obs.observed_at < existing_act.last_observed_at:
+                return intents
+            upgrade = (
+                obs.certainty == Certainty.CONFIRMED
+                and existing_act.certainty in (Certainty.INFERRED, Certainty.ESTIMATED)
+            )
+            merged = {**existing_act.details, **(obs.details or {}), "phase": ACTIVITY_PHASE_ACTIVE}
+            merged.setdefault("started_at", dt_to_iso(existing_act.valid_from))
+            intents.append(
+                TransitionIntent(
+                    action=IntentAction.UPDATE,
+                    reason="activity re-affirmed active (ACTIVITY_LIFECYCLE)",
+                    evidence=evidence,
+                    target_state_id=existing_act.state_id,
+                    target_category=existing_act.category,
+                    target_key=existing_act.key,
+                    value=obs.value or ACTIVITY_PHASE_ACTIVE,
+                    status=StateStatus.ACTIVE,
+                    certainty=Certainty.CONFIRMED if upgrade else "",
+                    valid_until=valid_until,
+                    relevant_until=valid_until,
+                    details=merged,
+                )
+            )
+            return intents
+
+        details = {
+            **(obs.details or {}),
+            "phase": ACTIVITY_PHASE_ACTIVE,
+            "started_at": dt_to_iso(obs.observed_at),
+        }
+        intents.append(
+            TransitionIntent(
+                action=IntentAction.ESTABLISH,
+                reason="activity active (ACTIVITY_LIFECYCLE)",
+                evidence=evidence,
+                category="activity",
+                key=obs.key,
+                value=obs.value or ACTIVITY_PHASE_ACTIVE,
+                status=StateStatus.ACTIVE,
+                certainty=obs.certainty,
+                valid_from=obs.observed_at,
+                valid_until=valid_until,
+                relevant_until=valid_until,
+                followup_relevant=False,
+                snapshot_priority=2,
+                details=details,
+            )
+        )
+        return intents
+
+    # -- fine-grained emotion slice (EMOTION_LIFECYCLE) -----------------------
+
+    @staticmethod
+    def _emotion_target(obs: Observation, states: List[State]) -> Optional[State]:
+        emotions = [
+            s for s in states
+            if s.category == "emotion"
+            and s.status in (StateStatus.ACTIVE, StateStatus.IMPROVING)
+        ]
+        if obs.key:
+            matches = [s for s in emotions if s.key == obs.key]
+            return max(matches, key=lambda s: s.updated_at) if matches else None
+        # Generic resolve ("心情好多了"/"缓过来了") prefers active negative/followup emotions first.
+        negative = [s for s in emotions if s.key in FOLLOWUP_EMOTIONS]
+        pool = negative or emotions
+        return max(pool, key=lambda s: s.updated_at) if pool else None
+
+    @staticmethod
+    def _latest_emotion_for_key(states: List[State], key: str) -> Optional[State]:
+        matches = [s for s in states if s.category == "emotion" and s.key == key]
+        if not matches:
+            return None
+        return max(matches, key=lambda s: s.updated_at)
+
+    def _infer_emotion(self, obs: Observation, states: List[State]) -> List[TransitionIntent]:
+        intents: List[TransitionIntent] = []
+        evidence = [f"{obs.event_id}:{obs.observation_index}"]
+
+        if obs.type == ObservationType.RESOLVE or obs.value in ("improving", "resolved"):
+            target = self._emotion_target(obs, states)
+            if target is None:
+                logger.info("emotion resolve with no active target; observation-only")
+                return intents
+            if obs.value == "resolved":
+                intents.append(
+                    TransitionIntent(
+                        action=IntentAction.UPDATE,
+                        reason="emotion resolved (EMOTION_LIFECYCLE)",
+                        evidence=evidence,
+                        target_state_id=target.state_id,
+                        target_category=target.category,
+                        target_key=target.key,
+                        status=StateStatus.RESOLVED,
+                        certainty="",
+                        relevant_until=obs.observed_at,
+                        followup_relevant=False,
+                    )
+                )
+            else:
+                intents.append(
+                    TransitionIntent(
+                        action=IntentAction.UPDATE,
+                        reason="emotion improving (EMOTION_LIFECYCLE)",
+                        evidence=evidence,
+                        target_state_id=target.state_id,
+                        target_category=target.category,
+                        target_key=target.key,
+                        status=StateStatus.IMPROVING,
+                        certainty="",
+                    )
+                )
+            return intents
+
+        details = dict(obs.details or {})
+        details.setdefault("intensity", obs.value if obs.value in ("mild", "moderate", "high") else INTENSITY_MODERATE)
+        details.setdefault("valence", emotion_valence(obs.key))
+        until = obs.observed_at + timedelta(hours=lifecycle.TTL_EMOTION_DEFAULT_HOURS)
+        followup = obs.certainty == Certainty.CONFIRMED and obs.key in FOLLOWUP_EMOTIONS
+
+        existing = self._latest_emotion_for_key(states, obs.key)
+        if existing is not None:
+            if obs.observed_at < existing.last_observed_at:
+                return intents
+            if existing.status in (StateStatus.ACTIVE, StateStatus.IMPROVING):
+                upgrade = (
+                    obs.certainty == Certainty.CONFIRMED
+                    and existing.certainty in (Certainty.INFERRED, Certainty.ESTIMATED)
+                )
+                merged = {**existing.details, **details}
+                intents.append(
+                    TransitionIntent(
+                        action=IntentAction.UPDATE,
+                        reason="emotion re-affirmed active (EMOTION_LIFECYCLE)",
+                        evidence=evidence,
+                        target_state_id=existing.state_id,
+                        target_category=existing.category,
+                        target_key=existing.key,
+                        value=details["intensity"],
+                        status=StateStatus.ACTIVE,
+                        certainty=Certainty.CONFIRMED if upgrade else "",
+                        valid_until=until if obs.certainty == Certainty.CONFIRMED else None,
+                        relevant_until=until if obs.certainty == Certainty.CONFIRMED else None,
+                        followup_relevant=followup if obs.certainty == Certainty.CONFIRMED else None,
+                        details=merged,
+                    )
+                )
+                return intents
+
+        # Confirmed mood shift supersedes opposing-valence active emotions
+        # (e.g. anxious/frustrated -> relieved/happy, keeping transition history).
+        if obs.certainty == Certainty.CONFIRMED:
+            for other in states:
+                if (
+                    other.category == "emotion"
+                    and other.status in (StateStatus.ACTIVE, StateStatus.IMPROVING)
+                    and state_rules.emotions_conflict(obs.key, other.key)
+                    and obs.observed_at >= other.last_observed_at
+                ):
+                    intents.append(
+                        TransitionIntent(
+                            action=IntentAction.SUPERSEDE,
+                            reason=f"emotion shifted to {obs.key} (EMOTION_LIFECYCLE)",
+                            evidence=evidence,
+                            target_state_id=other.state_id,
+                            target_category=other.category,
+                            target_key=other.key,
+                        )
+                    )
+
+        intents.append(
+            TransitionIntent(
+                action=IntentAction.ESTABLISH,
+                reason="emotion active (EMOTION_LIFECYCLE)",
+                evidence=evidence,
+                category="emotion",
+                key=obs.key,
+                value=details["intensity"],
+                status=StateStatus.ACTIVE,
+                certainty=obs.certainty,
+                valid_from=obs.observed_at,
+                valid_until=until,
+                relevant_until=until,
+                followup_relevant=followup,
+                snapshot_priority=2,
+                details=details,
+            )
+        )
+        return intents
 
     # -- phase 2 slice: symptoms (SYMPTOM_LIFECYCLE, V1 R7/R8) ----------------
 

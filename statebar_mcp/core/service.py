@@ -132,7 +132,11 @@ class UserStateService:
         # "小宝喉咙疼": the fast rules cannot tell whose body it is, so a message naming a family member
         # leaves symptoms and medicine to the host's state block, which says ``who``.
         if sync_obs and family.mentioned(request.text, self.family):
-            sync_obs = [o for o in sync_obs if o.category != "health"]
+            has_self = "我" in request.text
+            sync_obs = [
+                o for o in sync_obs
+                if o.category != "health" and (has_self or o.category not in ("activity", "emotion"))
+            ]
             for i, o in enumerate(sync_obs):
                 o.observation_index = i
         # V2 first-class signal: the user's real-time interaction itself is
@@ -935,6 +939,83 @@ class UserStateService:
             states = [s for s in states if s.key == key]
         return [s.to_dict() for s in states]
 
+    def get_fine_observations(
+        self,
+        subject_id: str,
+        *,
+        since: str = "",
+        category: str = "",
+        key: str = "",
+        limit: int = 200,
+    ) -> Dict[str, Any]:
+        """Persisted fine-grained state observations (activities, emotions, etc.),
+        including completed/resolved/superseded/expired records with source text,
+        transition history, structured details, and per-day summary."""
+        now = self._now_fn()
+        all_states = self.store.get_states(subject_id)
+        transitions_exp, mutated = lazy_expire(all_states, now)
+        for tr in transitions_exp:
+            self.store.record_transition(tr)
+        for st in mutated:
+            self.store.insert_state(st)
+
+        categories = [category] if category else ["activity", "emotion"]
+        since_iso = ""
+        if since:
+            since = since.strip()
+            if len(since) == 10 and since[4] == "-" and since[7] == "-":
+                # Local YYYY-MM-DD day start in Beijing (+08:00) converted to UTC
+                try:
+                    local_start = sleep_episodes.parse_dt(f"{since}T00:00:00+08:00")
+                    since_iso = local_start.isoformat()
+                except ValueError:
+                    since_iso = since
+            else:
+                since_iso = since
+
+        matched = self.store.get_states_filtered(
+            subject_id,
+            since=since_iso,
+            categories=categories,
+            key=key,
+            limit=limit,
+        )
+        records: List[Dict[str, Any]] = []
+        daily_summary: Dict[str, Dict[str, List[str]]] = {}
+        for st in matched:
+            out = self._state_out(st)
+            trs = self.store.get_transitions(st.state_id)
+            source_text = ""
+            if st.last_observation_key and ":" in st.last_observation_key:
+                ev_id, _, idx_str = st.last_observation_key.rpartition(":")
+                try:
+                    obs = self.store.get_observation_by_key(subject_id, ev_id, int(idx_str))
+                    if obs is not None:
+                        source_text = obs.raw_payload
+                except ValueError:
+                    pass
+            if not source_text and trs:
+                for tr in reversed(trs):
+                    if tr.source_observation_id is not None:
+                        obs = self.store.get_observation_by_id(tr.source_observation_id)
+                        if obs is not None and obs.raw_payload:
+                            source_text = obs.raw_payload
+                            break
+            out["source_text"] = source_text
+            out["transitions"] = [t.to_dict() for t in trs]
+            records.append(out)
+            day = out.get("user_day") or st.valid_from.date().isoformat()
+            bucket = daily_summary.setdefault(day, {}).setdefault(st.category, [])
+            if st.key not in bucket:
+                bucket.append(st.key)
+
+        return {
+            "subject_id": subject_id,
+            "categories": categories,
+            "records": records,
+            "daily_summary": daily_summary,
+        }
+
     # -------------------------------------------------------- context candidates
 
     def get_context_candidates(self, subject_id: str) -> Dict:
@@ -966,7 +1047,7 @@ class UserStateService:
             if s.followup_relevant:
                 unresolved.append(d)
                 followup.append(d)
-            if s.category == "activity" and s.snapshot_priority >= 2:
+            if s.category in ("activity", "emotion") and s.snapshot_priority >= 2:
                 recent.append(d)
         return {
             "subject_id": subject_id,
