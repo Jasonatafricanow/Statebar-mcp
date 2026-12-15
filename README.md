@@ -6,7 +6,7 @@
 ![Interfaces](https://img.shields.io/badge/interfaces-MCP%20stdio%20%7C%20REST-555)
 [![M8ven Score](https://m8ven.ai/badge/mcp/jasonatafricanow/statebar-mcp)](https://m8ven.ai/mcp/jasonatafricanow/statebar-mcp?s=readme)
 
-<!-- mcp-name: io.github.jasonatafricanow/statebar-mcp -->
+<!-- mcp-name: io.github.Jasonatafricanow/statebar-mcp -->
 
 **Current-state memory for agents: what the user is doing right now, decided by code, not by the model.**
 
