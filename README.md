@@ -5,6 +5,7 @@
 ![Python](https://img.shields.io/badge/python-%E2%89%A53.10-3776AB?logo=python&logoColor=white)
 ![Interfaces](https://img.shields.io/badge/interfaces-MCP%20stdio%20%7C%20REST-555)
 [![M8ven Score](https://m8ven.ai/badge/mcp/jasonatafricanow/statebar-mcp)](https://m8ven.ai/mcp/jasonatafricanow/statebar-mcp?s=readme)
+[![Official MCP Registry](https://img.shields.io/badge/MCP%20Registry-Official-0A66C2)](https://registry.modelcontextprotocol.io/v0.1/servers/io.github.Jasonatafricanow%2Fstatebar-mcp/versions/latest)
 
 <!-- mcp-name: io.github.Jasonatafricanow/statebar-mcp -->
 
