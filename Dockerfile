@@ -1,5 +1,5 @@
 FROM python:3.12-slim
-LABEL io.modelcontextprotocol.server.name="io.github.jasonatafricanow/statebar-mcp"
+LABEL io.modelcontextprotocol.server.name="io.github.Jasonatafricanow/statebar-mcp"
 LABEL org.opencontainers.image.source="https://github.com/Jasonatafricanow/Statebar-mcp"
 LABEL org.opencontainers.image.licenses="MIT"
 
