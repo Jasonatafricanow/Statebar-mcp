@@ -1,4 +1,7 @@
 FROM python:3.12-slim
+LABEL io.modelcontextprotocol.server.name="io.github.jasonatafricanow/statebar-mcp"
+LABEL org.opencontainers.image.source="https://github.com/Jasonatafricanow/Statebar-mcp"
+LABEL org.opencontainers.image.licenses="MIT"
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates \

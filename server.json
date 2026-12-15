@@ -1,0 +1,46 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.jasonatafricanow/statebar-mcp",
+  "title": "Statebar MCP",
+  "description": "MCP and REST current-state service with deterministic reconciliation and SQLite history.",
+  "version": "0.2.0",
+  "repository": {
+    "url": "https://github.com/Jasonatafricanow/Statebar-mcp",
+    "source": "github"
+  },
+  "packages": [
+    {
+      "registryType": "oci",
+      "identifier": "ghcr.io/jasonatafricanow/statebar-mcp:0.2.0",
+      "transport": {
+        "type": "stdio"
+      },
+      "packageArguments": [
+        {
+          "type": "positional",
+          "value": "mcp"
+        }
+      ],
+      "environmentVariables": [
+        {
+          "name": "DSH_USER_STATE_DB",
+          "description": "Path to SQLite state database (default: /var/lib/statebar/user_state.db)",
+          "isRequired": false,
+          "isSecret": false
+        },
+        {
+          "name": "STATEBAR_HEALTH_WEBHOOK_URL",
+          "description": "Optional webhook endpoint for forwarding verified health/dose/symptom events",
+          "isRequired": false,
+          "isSecret": false
+        },
+        {
+          "name": "STATEBAR_HEALTH_WEBHOOK_TOKEN",
+          "description": "Optional bearer token for the health webhook endpoint",
+          "isRequired": false,
+          "isSecret": true
+        }
+      ]
+    }
+  ]
+}

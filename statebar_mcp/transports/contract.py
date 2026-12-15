@@ -24,6 +24,12 @@ TOOLS: List[Dict[str, Any]] = [
             "Synchronous fast rules apply immediately; persistent LLM "
             "extraction follows in the background. Idempotent per event_id."
         ),
+        "annotations": {
+            "readOnlyHint": False,
+            "destructiveHint": False,
+            "idempotentHint": True,
+            "openWorldHint": False,
+        },
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -64,6 +70,12 @@ TOOLS: List[Dict[str, Any]] = [
             "Build the current user-state snapshot (BASE + query-aware "
             "increment, 100-300 tokens). Expired states are lazily dropped."
         ),
+        "annotations": {
+            "readOnlyHint": True,
+            "destructiveHint": False,
+            "idempotentHint": True,
+            "openWorldHint": False,
+        },
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -80,6 +92,12 @@ TOOLS: List[Dict[str, Any]] = [
             "planned / interesting. The service only supplies material; whether "
             "to be proactive is decided elsewhere."
         ),
+        "annotations": {
+            "readOnlyHint": True,
+            "destructiveHint": False,
+            "idempotentHint": True,
+            "openWorldHint": False,
+        },
         "inputSchema": {
             "type": "object",
             "properties": {"subject_id": {"type": "string"}},
@@ -89,6 +107,12 @@ TOOLS: List[Dict[str, Any]] = [
     {
         "name": "user_state.get_state",
         "description": "Read current (non-terminal) states, optionally filtered by category/key.",
+        "annotations": {
+            "readOnlyHint": True,
+            "destructiveHint": False,
+            "idempotentHint": True,
+            "openWorldHint": False,
+        },
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -102,6 +126,12 @@ TOOLS: List[Dict[str, Any]] = [
     {
         "name": "user_state.health",
         "description": "Service healthcheck.",
+        "annotations": {
+            "readOnlyHint": True,
+            "destructiveHint": False,
+            "idempotentHint": True,
+            "openWorldHint": False,
+        },
         "inputSchema": {"type": "object", "properties": {}},
     },
 ]

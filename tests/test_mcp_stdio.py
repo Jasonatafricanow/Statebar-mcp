@@ -87,7 +87,8 @@ class TestMCPStdioRaw:
 
     def test_tools_list(self, proc):
         msg = rpc_call(proc, "tools/list")
-        names = [t["name"] for t in msg["result"]["tools"]]
+        tools = msg["result"]["tools"]
+        names = [t["name"] for t in tools]
         assert names == [
             "user_state.observe",
             "user_state.snapshot",
@@ -95,6 +96,10 @@ class TestMCPStdioRaw:
             "user_state.get_state",
             "user_state.health",
         ]
+        for tool in tools:
+            ann = tool.get("annotations") or {}
+            for hint in ("readOnlyHint", "destructiveHint", "idempotentHint", "openWorldHint"):
+                assert isinstance(ann.get(hint), bool), f"{tool['name']}.{hint} must be bool"
 
     def test_observe_snapshot_roundtrip(self, proc):
         now = datetime.now(timezone.utc).isoformat()
