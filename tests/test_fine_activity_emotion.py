@@ -560,3 +560,160 @@ def test_sqlite_migration_adds_details_json_to_legacy_db(tmp_path):
         assert st is not None and st.details["intensity"] == "mild"
     finally:
         svc.close()
+
+
+def test_rejected_activity_and_emotion_return_structured_interception_receipts():
+    t = datetime(2026, 12, 15, 9, 0, tzinfo=timezone.utc)
+    svc, _, _ = _make_service(t)
+    try:
+        # 1. Pure rejection of meta-talk emotion and question activity -> structured receipt
+        res = svc.observe(
+            ObserveRequest(
+                subject_id="u",
+                event_id="merge-rej-1",
+                text="我做过一个记录心情的App，你问我今天开会了吗？",
+                source=Source(type="conversation"),
+                observed_at=t,
+                observations=[
+                    {
+                        "type": "emotion",
+                        "category": "emotion",
+                        "key": "anxious",
+                        "value": "mild",
+                        "certainty": "confirmed",
+                        "time_expression": "now",
+                    },
+                    {
+                        "type": "activity",
+                        "category": "activity",
+                        "key": "meeting",
+                        "value": "in_progress",
+                        "certainty": "confirmed",
+                        "time_expression": "now",
+                    },
+                ],
+            )
+        )
+        assert res["receipt"]["outcome"] == "rejected"
+        assert res["receipt"]["blocked"] is True
+        assert res["receipt"]["rejected"] == 2
+        codes = [r["code"] for r in res["rejected_items"]]
+        assert codes == ["emotion_guard_rejected", "activity_guard_rejected"]
+        assert "已拦截 2/2 项写入" in res["receipt"]["message"]
+
+        # 2. Mixed valid emotion + invalid symptom/sleep -> partial receipt & valid item persisted
+        res2 = svc.observe(
+            ObserveRequest(
+                subject_id="u",
+                event_id="merge-partial-1",
+                text="我有点焦虑，担心明天汇报",
+                source=Source(type="conversation"),
+                observed_at=t + timedelta(minutes=2),
+                observations=[
+                    {
+                        "type": "emotion",
+                        "category": "emotion",
+                        "key": "anxious",
+                        "value": "mild",
+                        "certainty": "confirmed",
+                        "time_expression": "now",
+                        "details": {"trigger": "明天汇报"},
+                    },
+                    {
+                        "type": "symptom",
+                        "category": "health",
+                        "key": "stomach_pain",
+                        "value": "active",
+                        "certainty": "confirmed",
+                        "time_expression": "now",
+                    },
+                ],
+            )
+        )
+        assert res2["receipt"]["outcome"] == "partial"
+        assert res2["receipt"]["accepted"] == 1
+        assert res2["receipt"]["rejected"] == 1
+        assert res2["rejected_items"][0]["code"] == "symptom_guard_rejected"
+        obs_res = svc.get_fine_observations("u", category="emotion")
+        assert len(obs_res["records"]) == 1
+        assert obs_res["records"][0]["key"] == "anxious"
+        assert obs_res["records"][0]["details"]["trigger"] == "明天汇报"
+    finally:
+        svc.close()
+
+
+def test_merged_features_coexist_synonym_fine_observation_and_symptom_dedup():
+    from statebar_mcp.core.health_sync import HealthSync
+
+    posted = []
+    t0 = datetime(2026, 12, 15, 10, 0, tzinfo=timezone.utc)
+    clock = FixedClock(t0)
+    sync = HealthSync(
+        url="http://health.test/api/health-webhook",
+        token="t",
+        subject_id="u",
+        post=lambda url, token, body: posted.append((url, body)) or {"ok": True},
+    )
+    svc = UserStateService(
+        SQLiteStore(":memory:"),
+        persistent_extractor=PersistentExtractor(),
+        health_sync=sync,
+        now_fn=clock,
+    )
+    try:
+        # Fast overlay picks up headache; host submits synonym medication (美林 -> 布洛芬),
+        # fine-grained activity, and repeats headache within the 5-min dedup window.
+        svc.observe(
+            ObserveRequest(
+                subject_id="u",
+                event_id="combo-1",
+                text="我今天头疼，刚吃了美林，现在在写代码",
+                source=Source(type="conversation"),
+                observed_at=t0,
+            )
+        )
+        res = svc.observe(
+            ObserveRequest(
+                subject_id="u",
+                event_id="combo-1",
+                text="我今天头疼，刚吃了美林，现在在写代码",
+                source=Source(type="conversation"),
+                observed_at=t0,
+                observations=[
+                    {"type": "dose", "medication": "布洛芬"},
+                    {
+                        "type": "activity",
+                        "category": "activity",
+                        "key": "coding",
+                        "value": "in_progress",
+                        "certainty": "confirmed",
+                        "time_expression": "now",
+                        "details": {"detail": "合流 Statebar 优化"},
+                    },
+                    {
+                        "type": "symptom",
+                        "category": "health",
+                        "key": "headache",
+                        "value": "active",
+                        "certainty": "confirmed",
+                        "time_expression": "now",
+                    },
+                ],
+            )
+        )
+        assert res["receipt"]["outcome"] == "accepted"
+        assert res["receipt"]["blocked"] is False
+        assert len(res["reports"]) == 1
+        assert res["reports"][0]["medication"] == "布洛芬"
+
+        fine = svc.get_fine_observations("u", category="activity")
+        assert len(fine["records"]) == 1
+        assert fine["records"][0]["key"] == "coding"
+        assert fine["records"][0]["details"]["detail"] == "合流 Statebar 优化"
+
+        # Symptom webhook must only fire once (deduped across fast + host within short window).
+        symptom_posts = [b for u, b in posted if u.endswith("symptom-webhook")]
+        assert len(symptom_posts) == 1
+        assert symptom_posts[0]["symptom"] == "头疼"
+    finally:
+        svc.close()
