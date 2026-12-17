@@ -15,6 +15,8 @@
 - `user_state.context_candidates`: Return bucketed conversation material (`recent`, `unresolved`, `followup`, `planned`, `interesting`).
 - `user_state.get_state`: Read current non-terminal states filtered by category or key.
 - `user_state.health`: Read-only service healthcheck.
+- `POST /v1/signals` (REST): Idempotent structured probe/bus signal ingestion (keeps Statebar standalone while letting external buses feed live presence/activity).
+- Maintenance CLI: `statebar-mcp prune` (TTL/retention cleanup) and `statebar-mcp purge` (remove dev/test records, dry-run by default).
 
 ## Quickstart & Registry
 

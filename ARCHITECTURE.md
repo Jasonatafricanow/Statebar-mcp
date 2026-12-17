@@ -4,7 +4,7 @@ A short map for someone about to change the code: how `statebar_mcp` is layered,
 contracts hosts rely on, and the mistakes already made once. The data-flow rationale (why models only
 propose and a deterministic reconciler decides) is in the [README](README.md).
 
-Checked against `master` on 2026-12-05.
+Checked against `master` on 2026-12-17 (`v0.2.1`).
 
 ## 1. Core module dependencies
 
@@ -13,7 +13,7 @@ clients and tests). Arrows mean "imports".
 
 ```mermaid
 flowchart TB
-  CLI["cli.py<br/>statebar-mcp mcp | serve"] --> T & CFG["config.py"]
+  CLI["cli.py<br/>statebar-mcp mcp | serve | health | prune | purge"] --> T & CFG["config.py"]
   subgraph T["transports/"]
     MCP["mcp_stdio.py"] --> CON["contract.py<br/>tool schemas"]
     REST["rest.py"] --> CON
@@ -45,7 +45,7 @@ flowchart TB
 
 **REST** ([`rest.py`](statebar_mcp/transports/rest.py)): `GET /v1/health`, `/v1/snapshot`,
 `/v1/context-candidates`, `/v1/state`, `/v1/observations`, `/v1/sleep`, `/v1/sleep/audit`; `POST /v1/observe`,
-`/v1/sleep/import`, `/v1/sleep/supersede`, `/v1/sleep/restore`.
+`/v1/sleep/import`, `/v1/sleep/supersede`, `/v1/sleep/restore`, `/v1/signals`.
 
 | Rule | Behaviour |
 |---|---|
@@ -60,6 +60,7 @@ flowchart TB
 | Talking *about* sleep produced a `sleeping` state; a missing `certainty` was silently promoted to `confirmed`; validation looked at the model's `raw_payload` instead of the user's text. | [#1](https://github.com/Jasonatafricanow/Statebar-mcp/pull/1): sleep/wake semantic admission gate against `request.text`, stricter fast patterns. | [`tests/test_evidence_admission.py`](tests/test_evidence_admission.py) |
 | With no token on loopback, any web page could `POST text/plain` to `/v1/observe` (no CORS preflight) and write state that was then injected into the agent's context; DNS rebinding could read it back. | [#5](https://github.com/Jasonatafricanow/Statebar-mcp/pull/5): reject `Origin` / foreign `Host`, require JSON. | [`tests/test_security.py`](tests/test_security.py), 3 attack cases fail on the old code |
 | In real use the host agent skipped the state layer and wrote its own (wrong) recollections into long-term memory; turning on Statebar's own LLM extractor would interpret every message twice. | Host-extracted `observations` on `observe`, still validated and reconciled by Statebar (README, "Host-extracted observations"). | [`tests/test_host_observations.py`](tests/test_host_observations.py) |
+| Broad symptom/emotion/activity matching let unrelated keys slip in (e.g. leg pain admitting `headache`/`migraine`), and aged expired states accumulated without retention pruning. | Key-exact strict admission (`e1e64cf`), TTL hard caps, `prune`/`purge` CLI, and minimal `POST /v1/signals` (`fd75fc2`). | [`tests/test_strict_admission_and_signals.py`](tests/test_strict_admission_and_signals.py) |
 
 ## 4. Rules a change must keep
 

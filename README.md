@@ -139,10 +139,12 @@ Some module names predate the current simplification work; for example `ontology
 
 Core operations include:
 
-- `observe` — ingest user text or interaction evidence, optionally with host-extracted observations;
+- `observe` — ingest user text or interaction evidence, optionally with host-extracted observations (with key-exact strict admission for symptoms, emotions, and activities);
+- `POST /v1/signals` (REST) — minimal kernel endpoint accepting idempotent structured probe/bus signals (`subject_id`, `event_id`, `probe_id`, `probe_kind`, `observed_at`, `signals`), so Statebar stays standalone and zero-config while external aggregator buses can feed presence/activity;
 - `snapshot` — return bounded current state;
 - `context_candidates` — return recent/relevant items;
 - `get_state` — inspect stored state.
+- `statebar-mcp prune` / `statebar-mcp purge` (CLI) — prune expired/terminal states and aged observations, or remove dev/test dummy records (dry-run by default).
 
 Run as MCP:
 
@@ -181,17 +183,17 @@ REST defaults to loopback. Non-loopback binding requires an authentication token
 ### Docker
 
 ```bash
-docker build -t statebar-mcp:0.2.0 .
+docker build -t statebar-mcp:0.2.1 .
 docker run -d --name statebar-mcp \
   -p 127.0.0.1:8765:8765 \
   -v statebar-data:/var/lib/statebar \
   -e DSH_USER_STATE_SERVE_TOKEN="replace-with-a-random-secret" \
-  statebar-mcp:0.2.0
+  statebar-mcp:0.2.1
 ```
 
 - Runs as non-root user `statebar` (uid `10001`) with SQLite stored at `/var/lib/statebar/user_state.db`.
 - Includes an auth-aware `HEALTHCHECK` that reads `DSH_USER_STATE_SERVE_TOKEN` inside the container and bypasses proxy env vars when probing `http://127.0.0.1:${DSH_USER_STATE_SERVE_PORT:-8765}/v1/health`.
-- Override the default command to run MCP over stdio: `docker run -i --rm -v statebar-data:/var/lib/statebar statebar-mcp:0.2.0 mcp`.
+- Override the default command to run MCP over stdio: `docker run -i --rm -v statebar-data:/var/lib/statebar statebar-mcp:0.2.1 mcp`.
 
 ### Optional health webhook forwarding
 
@@ -224,12 +226,14 @@ the amount of code wrapped around them.
 
 ```bash
 pip install -e ".[dev,mcp]"
-pytest -q
+pytest -q  # 374 offline tests
 ```
 
 Regression coverage includes:
 
 - evidence priority;
+- key-exact strict admission for symptoms, emotions, and activities (lenient decay on exit);
+- TTL hard caps, retention pruning, and structured `POST /v1/signals` ingestion;
 - delayed observations;
 - assistant-message exclusion;
 - explicit sleep/wake statements;
