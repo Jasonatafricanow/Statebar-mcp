@@ -81,6 +81,37 @@ def proc(tmp_path):
 
 
 class TestMCPStdioRaw:
+    def test_zero_arg_defaults_to_mcp_stdio(self, tmp_path):
+        import os
+
+        env = dict(
+            os.environ,
+            PYTHONPATH="",
+            DSH_USER_STATE_DB=str(tmp_path / "default_mcp.db"),
+            DSH_USER_STATE_LLM_MOCK="1",
+        )
+        p = subprocess.Popen(
+            [PYTHON, "-m", "statebar_mcp"],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+            env=env,
+            cwd=str(ROOT),
+        )
+        try:
+            init = rpc_call(p, "initialize", {"protocolVersion": "2024-11-05"})
+            assert init["result"]["serverInfo"]["name"] == "statebar-mcp"
+            listed = rpc_call(p, "tools/list")
+            assert len(listed["result"]["tools"]) == 5
+        finally:
+            p.stdin.close()
+            try:
+                p.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                p.kill()
+
     def test_ping(self, proc):
         msg = rpc_call(proc, "ping")
         assert msg["result"] == {}
