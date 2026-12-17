@@ -4,9 +4,10 @@
 
 | Version | Supported          |
 | ------- | ------------------ |
-| 0.1.x   | :white_check_mark: |
+| 0.2.x   | :white_check_mark: |
+| 0.1.x   | :x:                |
 
-statebar-mcp is a young project (first release 0.1.x). Only the latest
+statebar-mcp is a young project (currently `0.2.x`). Only the latest minor
 release receives security fixes. No version before 0.1.0 exists.
 
 ## Reporting a Vulnerability
@@ -33,7 +34,7 @@ below are the design contract; please report any violation.
    bind `127.0.0.1`. Exposing it beyond the machine is an operator decision.
 2. **Fail-closed REST**: binding a non-loopback address WITHOUT an auth
    token is refused at startup. With a token configured, every endpoint
-   (including `/v1/health`) requires `Authorization: Bearer <token>`
+   (including `/v1/health` and `POST /v1/signals`) requires `Authorization: Bearer <token>`
    (constant-time compare). Request bodies are capped (default 64 KiB).
 3. **No telemetry**: nothing is ever sent anywhere except the operator's
    explicitly configured LLM endpoint (opt-in via `DSH_USER_STATE_LLM_ENABLED`);
@@ -42,7 +43,8 @@ below are the design contract; please report any violation.
 4. **LLM cannot write state**: model output passes a deterministic validator
    before reconciliation; provenance is caller-owned; assistant-only content
    can never create canonical state (anti-self-pollution, S1).
-5. **Idempotency & ordering**: event/observation-level uniqueness; conflict
+5. **Idempotency & ordering**: event/observation-level uniqueness (including
+   structured `POST /v1/signals` keyed by `event_id`); conflict
    ordering by semantic `observed_at` (delayed messages cannot roll back
    newer state); recoverable event status (pending → sync_committed →
    complete/failed, failed events resume on re-observe).
