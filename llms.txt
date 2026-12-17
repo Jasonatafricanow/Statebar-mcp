@@ -1,0 +1,31 @@
+# Statebar MCP
+
+> Local-first, zero-dependency current-state memory layer for AI agents (MCP stdio + REST): models propose observations, deterministic code reconciles state in SQLite with anti-self-pollution rules and sleep-aware semantic time.
+
+## Core Design
+
+- **Deterministic reconciliation**: Extracted observations never overwrite canonical state directly; assistant-authored text is never admitted as evidence of user state.
+- **Sleep-aware time**: At 1 a.m., "tomorrow" still means after the next sleep cycle; plan windows and snapshot labels follow biological days rather than midnight.
+- **Zero runtime dependencies**: Pure Python stdlib + SQLite with transition history and provenance, serving both MCP stdio (`statebar-mcp` / `statebar-mcp mcp`) and REST (`statebar-mcp serve`).
+
+## MCP Tools
+
+- `user_state.observe`: Record a user message as an idempotent state observation with fast deterministic rules and optional background extraction.
+- `user_state.snapshot`: Build a compact current user-state snapshot (BASE + query-aware increment, 100–300 tokens).
+- `user_state.context_candidates`: Return bucketed conversation material (`recent`, `unresolved`, `followup`, `planned`, `interesting`).
+- `user_state.get_state`: Read current non-terminal states filtered by category or key.
+- `user_state.health`: Read-only service healthcheck.
+
+## Quickstart & Registry
+
+- Install: `pip install statebar-mcp` (or `pip install git+https://github.com/Jasonatafricanow/Statebar-mcp.git`)
+- Run stdio MCP: `statebar-mcp` (defaults to stdio MCP) or `statebar-mcp mcp`
+- Run REST API: `statebar-mcp serve --host 127.0.0.1 --port 8765`
+- Official MCP Registry ID: `io.github.Jasonatafricanow/statebar-mcp`
+- M8ven Trust Index: https://m8ven.ai/mcp/jasonatafricanow/statebar-mcp
+- Glama Listing: https://glama.ai/mcp/servers/@Jasonatafricanow/Statebar-mcp
+
+## Documentation
+
+- [README](https://github.com/Jasonatafricanow/Statebar-mcp/blob/master/README.md)
+- [One-Page Architecture Map](https://github.com/Jasonatafricanow/Statebar-mcp/blob/master/ARCHITECTURE.md)

@@ -1,0 +1,29 @@
+# Smithery configuration file: https://smithery.ai/docs/config#smitheryyaml
+startCommand:
+  type: stdio
+  configSchema:
+    type: object
+    properties:
+      DSH_USER_STATE_DB:
+        type: string
+        title: "SQLite Database Path"
+        description: "Optional local path to the Statebar SQLite database."
+      STATEBAR_HEALTH_WEBHOOK_URL:
+        type: string
+        title: "Health Webhook URL"
+        description: "Optional endpoint for forwarding verified health/dose/symptom events."
+      STATEBAR_HEALTH_WEBHOOK_TOKEN:
+        type: string
+        title: "Health Webhook Token"
+        description: "Optional bearer token for the health webhook endpoint."
+  commandFunction: |-
+    (config) => ({
+      command: "uvx",
+      args: ["statebar-mcp"],
+      env: {
+        ...(config.DSH_USER_STATE_DB ? { DSH_USER_STATE_DB: config.DSH_USER_STATE_DB } : {}),
+        ...(config.STATEBAR_HEALTH_WEBHOOK_URL ? { STATEBAR_HEALTH_WEBHOOK_URL: config.STATEBAR_HEALTH_WEBHOOK_URL } : {}),
+        ...(config.STATEBAR_HEALTH_WEBHOOK_TOKEN ? { STATEBAR_HEALTH_WEBHOOK_TOKEN: config.STATEBAR_HEALTH_WEBHOOK_TOKEN } : {})
+      }
+    })
+exampleConfig: {}
