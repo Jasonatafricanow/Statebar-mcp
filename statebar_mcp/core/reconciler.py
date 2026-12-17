@@ -125,6 +125,17 @@ class Reconciler:
                 followup_relevant: bool, priority: int,
                 details: Optional[Dict] = None) -> State:
         now = self._now()
+        bounded_until = lifecycle.clamp_valid_until(
+            category, key, obs.observed_at, valid_until
+        )
+        raw_ttl = (obs.details or {}).get("ttl_seconds")
+        if isinstance(raw_ttl, (int, float)) and raw_ttl > 0:
+            probe_until = obs.observed_at + timedelta(seconds=float(raw_ttl))
+            if probe_until < bounded_until:
+                bounded_until = max(obs.observed_at, probe_until)
+        max_rel_hours = max(24.0, lifecycle.max_ttl_hours(category, key))
+        max_rel = obs.observed_at + timedelta(hours=max_rel_hours)
+        bounded_rel = min(relevant_until, max_rel) if relevant_until is not None else bounded_until
         return State(
             subject_id=obs.subject_id,
             category=category,
@@ -133,8 +144,8 @@ class Reconciler:
             status=status,
             certainty=certainty,
             valid_from=valid_from,
-            valid_until=valid_until,
-            relevant_until=relevant_until,
+            valid_until=bounded_until,
+            relevant_until=bounded_rel,
             followup_relevant=followup_relevant,
             snapshot_priority=priority,
             created_at=now,
@@ -252,9 +263,19 @@ class Reconciler:
         if valid_from is not None:
             state.valid_from = valid_from
         if valid_until is not None:
-            state.valid_until = valid_until
+            bounded = lifecycle.clamp_valid_until(
+                state.category, state.key, obs.observed_at, valid_until
+            )
+            raw_ttl = (obs.details or {}).get("ttl_seconds")
+            if isinstance(raw_ttl, (int, float)) and raw_ttl > 0:
+                probe_until = obs.observed_at + timedelta(seconds=float(raw_ttl))
+                if probe_until < bounded:
+                    bounded = max(obs.observed_at, probe_until)
+            state.valid_until = bounded
         if relevant_until is not None:
-            state.relevant_until = relevant_until
+            max_rel_hours = max(24.0, lifecycle.max_ttl_hours(state.category, state.key))
+            max_rel = obs.observed_at + timedelta(hours=max_rel_hours)
+            state.relevant_until = min(relevant_until, max_rel)
         if followup_relevant is not None:
             state.followup_relevant = followup_relevant
         if details is not None:
@@ -562,6 +583,7 @@ class Reconciler:
                     status=StateStatus.ACTIVE,
                     value="awake",
                     valid_from=obs.observed_at,
+                    valid_until=obs.observed_at + timedelta(hours=lifecycle.TTL_AWAKE_HOURS),
                     reason="R1 awake re-affirmed",
                 ):
                     changed.append(awake)

@@ -901,6 +901,332 @@ class SQLiteStore:
                 ("sent" if ok else "failed", error[:300], _iso(utc_now()), subject_id, wake_date, payload_json))
             self._commit_if_needed()
 
+    # -- retention pruning & purge (Phase 1) ------------------------------------
+
+    def prune_expired(
+        self,
+        now: datetime,
+        *,
+        state_retention_days: int = 7,
+        observation_retention_days: int = 30,
+    ) -> Dict[str, int]:
+        """Physically prune expired/terminal short-term states and aged observations.
+
+        Never deletes ``sleep_episodes``, ``life_reports``, or ``sleep_audit``.
+        """
+        state_cutoff = _iso(now - timedelta(days=max(0, int(state_retention_days))))
+        obs_cutoff = _iso(now - timedelta(days=max(0, int(observation_retention_days))))
+        terminal = tuple(sorted(StateStatus.TERMINAL))
+        placeholders = ",".join("?" for _ in terminal)
+        with self._lock:
+            old_state_ids = [
+                r["state_id"]
+                for r in self._conn.execute(
+                    f"SELECT state_id FROM states WHERE status IN ({placeholders}) "
+                    "AND relevant_until < ? AND updated_at < ?",
+                    (*terminal, state_cutoff, state_cutoff),
+                ).fetchall()
+            ]
+            pruned_transitions = 0
+            pruned_states = 0
+            if old_state_ids:
+                id_marks = ",".join("?" for _ in old_state_ids)
+                pruned_transitions = self._conn.execute(
+                    f"DELETE FROM state_transitions WHERE state_id IN ({id_marks})",
+                    tuple(old_state_ids),
+                ).rowcount
+                pruned_states = self._conn.execute(
+                    f"DELETE FROM states WHERE state_id IN ({id_marks})",
+                    tuple(old_state_ids),
+                ).rowcount
+
+            # Prune aged observations that are not backing any active state.
+            old_obs = self._conn.execute(
+                "SELECT id, subject_id, event_id, observation_index FROM observations "
+                "WHERE observed_at < ?",
+                (obs_cutoff,),
+            ).fetchall()
+            active_obs_keys = {
+                (r["subject_id"], r["last_observation_key"])
+                for r in self._conn.execute(
+                    f"SELECT subject_id, last_observation_key FROM states "
+                    f"WHERE status NOT IN ({placeholders}) AND last_observation_key != ''",
+                    terminal,
+                ).fetchall()
+            }
+            del_obs_ids: List[int] = []
+            del_app_keys: List[tuple[str, str, int]] = []
+            candidate_events: set[tuple[str, str]] = set()
+            for r in old_obs:
+                okey = f"{r['event_id']}:{r['observation_index']}"
+                if (r["subject_id"], okey) in active_obs_keys:
+                    continue
+                del_obs_ids.append(r["id"])
+                del_app_keys.append((r["subject_id"], r["event_id"], r["observation_index"]))
+                candidate_events.add((r["subject_id"], r["event_id"]))
+
+            pruned_observations = 0
+            if del_obs_ids:
+                obs_marks = ",".join("?" for _ in del_obs_ids)
+                pruned_observations = self._conn.execute(
+                    f"DELETE FROM observations WHERE id IN ({obs_marks})",
+                    tuple(del_obs_ids),
+                ).rowcount
+                self._conn.executemany(
+                    "DELETE FROM observation_applications "
+                    "WHERE subject_id=? AND event_id=? AND observation_index=?",
+                    del_app_keys,
+                )
+
+            # Remove aged ingested_events that have no remaining observations.
+            pruned_events = self._conn.execute(
+                "DELETE FROM ingested_events WHERE observed_at < ? "
+                "AND NOT EXISTS (SELECT 1 FROM observations o "
+                "WHERE o.subject_id = ingested_events.subject_id "
+                "AND o.event_id = ingested_events.event_id)",
+                (obs_cutoff,),
+            ).rowcount
+            self._commit_if_needed()
+
+        return {
+            "states": pruned_states,
+            "state_transitions": pruned_transitions,
+            "observations": pruned_observations,
+            "ingested_events": pruned_events,
+        }
+
+    def purge(
+        self,
+        *,
+        subject_id: Optional[str] = None,
+        before: Optional[datetime] = None,
+        source_platform: Optional[str] = None,
+        event_prefix: Optional[str] = None,
+        include_sleep_and_reports: bool = False,
+        reset_all: bool = False,
+        dry_run: bool = True,
+    ) -> Dict[str, Any]:
+        """Targeted cleanup of dev/test dummy data or aged records.
+
+        Defaults to ``dry_run=True`` so callers always inspect counts before deleting.
+        Never touches append-only ``sleep_audit``.
+        """
+        has_filter = any([
+            subject_id,
+            before is not None,
+            source_platform,
+            event_prefix,
+            reset_all,
+        ])
+        if not has_filter:
+            raise ValueError(
+                "purge requires at least one filter (subject_id, before, "
+                "source_platform, event_prefix) or reset_all=True"
+            )
+
+        before_iso = _iso(before) if before is not None else None
+        with self._lock:
+            if reset_all:
+                tables = [
+                    "ingested_events",
+                    "observations",
+                    "observation_applications",
+                    "states",
+                    "state_transitions",
+                ]
+                if include_sleep_and_reports:
+                    tables.extend(["sleep_episodes", "life_reports", "sleep_sync"])
+                counts = {
+                    t: self._conn.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0]
+                    for t in tables
+                }
+                if not dry_run:
+                    for t in tables:
+                        self._conn.execute(f"DELETE FROM {t}")
+                    self._commit_if_needed()
+                return {"dry_run": dry_run, "mode": "reset_all", "matched": counts}
+
+            # Identify matching observations first.
+            obs_where: List[str] = []
+            obs_params: List[Any] = []
+            if subject_id:
+                obs_where.append("subject_id=?")
+                obs_params.append(subject_id)
+            if before_iso:
+                obs_where.append("observed_at<?")
+                obs_params.append(before_iso)
+            if source_platform:
+                obs_where.append("source_platform=?")
+                obs_params.append(source_platform)
+            if event_prefix:
+                obs_where.append("event_id LIKE ?")
+                obs_params.append(f"{event_prefix}%")
+
+            obs_sql = "SELECT id, subject_id, event_id, observation_index FROM observations"
+            if obs_where:
+                obs_sql += " WHERE " + " AND ".join(obs_where)
+            matched_obs = self._conn.execute(obs_sql, tuple(obs_params)).fetchall()
+            matched_obs_ids = [r["id"] for r in matched_obs]
+            matched_obs_keys = {
+                (r["subject_id"], f"{r['event_id']}:{r['observation_index']}")
+                for r in matched_obs
+            }
+            matched_event_pairs = {(r["subject_id"], r["event_id"]) for r in matched_obs}
+
+            # Also match ingested_events directly when source_platform is not restricting to observations.
+            ev_where: List[str] = []
+            ev_params: List[Any] = []
+            if not source_platform:
+                if subject_id:
+                    ev_where.append("subject_id=?")
+                    ev_params.append(subject_id)
+                if before_iso:
+                    ev_where.append("observed_at<?")
+                    ev_params.append(before_iso)
+                if event_prefix:
+                    ev_where.append("event_id LIKE ?")
+                    ev_params.append(f"{event_prefix}%")
+                if ev_where:
+                    for r in self._conn.execute(
+                        "SELECT subject_id, event_id FROM ingested_events WHERE "
+                        + " AND ".join(ev_where),
+                        tuple(ev_params),
+                    ).fetchall():
+                        matched_event_pairs.add((r["subject_id"], r["event_id"]))
+
+            # Identify matching states (either directly matching subject/before/event_prefix,
+            # or whose last_observation_key came from a matched observation).
+            matched_state_ids: set[str] = set()
+            if not source_platform and not event_prefix:
+                st_where: List[str] = []
+                st_params: List[Any] = []
+                if subject_id:
+                    st_where.append("subject_id=?")
+                    st_params.append(subject_id)
+                if before_iso:
+                    st_where.append("last_observed_at<?")
+                    st_params.append(before_iso)
+                if st_where:
+                    for r in self._conn.execute(
+                        "SELECT state_id FROM states WHERE " + " AND ".join(st_where),
+                        tuple(st_params),
+                    ).fetchall():
+                        matched_state_ids.add(r["state_id"])
+            if event_prefix:
+                st_w = ["last_observation_key LIKE ?"]
+                st_p: List[Any] = [f"{event_prefix}%"]
+                if subject_id:
+                    st_w.append("subject_id=?")
+                    st_p.append(subject_id)
+                if before_iso:
+                    st_w.append("last_observed_at<?")
+                    st_p.append(before_iso)
+                for r in self._conn.execute(
+                    "SELECT state_id FROM states WHERE " + " AND ".join(st_w),
+                    tuple(st_p),
+                ).fetchall():
+                    matched_state_ids.add(r["state_id"])
+            if matched_obs_keys:
+                for subj, okey in matched_obs_keys:
+                    for r in self._conn.execute(
+                        "SELECT state_id FROM states WHERE subject_id=? AND last_observation_key=?",
+                        (subj, okey),
+                    ).fetchall():
+                        matched_state_ids.add(r["state_id"])
+
+            # Optional sleep_episodes / life_reports cleanup.
+            matched_ep_ids: List[str] = []
+            matched_rep_ids: List[str] = []
+            if include_sleep_and_reports and not source_platform:
+                ep_w: List[str] = []
+                ep_p: List[Any] = []
+                if subject_id:
+                    ep_w.append("subject_id=?")
+                    ep_p.append(subject_id)
+                if before_iso:
+                    ep_w.append("observed_at<?")
+                    ep_p.append(before_iso)
+                if event_prefix:
+                    ep_w.append("event_id LIKE ?")
+                    ep_p.append(f"{event_prefix}%")
+                if ep_w:
+                    matched_ep_ids = [
+                        r["episode_id"]
+                        for r in self._conn.execute(
+                            "SELECT episode_id FROM sleep_episodes WHERE " + " AND ".join(ep_w),
+                            tuple(ep_p),
+                        ).fetchall()
+                    ]
+                    rep_w = [w.replace("observed_at", "at") for w in ep_w]
+                    matched_rep_ids = [
+                        r["report_id"]
+                        for r in self._conn.execute(
+                            "SELECT report_id FROM life_reports WHERE " + " AND ".join(rep_w),
+                            tuple(ep_p),
+                        ).fetchall()
+                    ]
+
+            tr_count = 0
+            if matched_state_ids:
+                marks = ",".join("?" for _ in matched_state_ids)
+                tr_count = self._conn.execute(
+                    f"SELECT COUNT(*) FROM state_transitions WHERE state_id IN ({marks})",
+                    tuple(matched_state_ids),
+                ).fetchone()[0]
+
+            counts: Dict[str, int] = {
+                "observations": len(matched_obs_ids),
+                "ingested_events": len(matched_event_pairs),
+                "states": len(matched_state_ids),
+                "state_transitions": tr_count,
+            }
+            if include_sleep_and_reports:
+                counts["sleep_episodes"] = len(matched_ep_ids)
+                counts["life_reports"] = len(matched_rep_ids)
+
+            if not dry_run:
+                if matched_state_ids:
+                    marks = ",".join("?" for _ in matched_state_ids)
+                    self._conn.execute(
+                        f"DELETE FROM state_transitions WHERE state_id IN ({marks})",
+                        tuple(matched_state_ids),
+                    )
+                    self._conn.execute(
+                        f"DELETE FROM states WHERE state_id IN ({marks})",
+                        tuple(matched_state_ids),
+                    )
+                if matched_obs_ids:
+                    marks = ",".join("?" for _ in matched_obs_ids)
+                    self._conn.execute(
+                        f"DELETE FROM observations WHERE id IN ({marks})",
+                        tuple(matched_obs_ids),
+                    )
+                    self._conn.executemany(
+                        "DELETE FROM observation_applications "
+                        "WHERE subject_id=? AND event_id=? AND observation_index=?",
+                        [(r["subject_id"], r["event_id"], r["observation_index"]) for r in matched_obs],
+                    )
+                if matched_event_pairs:
+                    self._conn.executemany(
+                        "DELETE FROM ingested_events WHERE subject_id=? AND event_id=?",
+                        list(matched_event_pairs),
+                    )
+                if matched_ep_ids:
+                    marks = ",".join("?" for _ in matched_ep_ids)
+                    self._conn.execute(
+                        f"DELETE FROM sleep_episodes WHERE episode_id IN ({marks})",
+                        tuple(matched_ep_ids),
+                    )
+                if matched_rep_ids:
+                    marks = ",".join("?" for _ in matched_rep_ids)
+                    self._conn.execute(
+                        f"DELETE FROM life_reports WHERE report_id IN ({marks})",
+                        tuple(matched_rep_ids),
+                    )
+                self._commit_if_needed()
+
+        return {"dry_run": dry_run, "mode": "filtered", "matched": counts}
+
     def dump_json(self) -> str:
         with self._lock:
             payload = {}

@@ -179,6 +179,12 @@ class Contract:
                 raise ContractError("observations require text (the user's original words) or screenshot evidence")
         return self.service.observe(request)
 
+    def ingest_signals(self, args: Dict[str, Any]) -> Dict[str, Any]:
+        try:
+            return self.service.ingest_signals(args)
+        except ValueError as exc:
+            raise ContractError(str(exc)) from exc
+
     def snapshot(self, args: Dict[str, Any]) -> Dict[str, Any]:
         subject_id = str(args.get("subject_id") or "")
         query = str(args.get("query") or "")
