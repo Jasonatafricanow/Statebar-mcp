@@ -48,6 +48,30 @@ _KNOWN_KEYS = {
     "胃疼": "stomach_pain",
     "头疼": "headache",
     "头痛": "headache",
+    "偏头痛": "migraine",
+    "偏头疼": "migraine",
+    "腿疼": "leg_pain",
+    "腿痛": "leg_pain",
+    "膝盖疼": "knee_pain",
+    "膝盖痛": "knee_pain",
+    "腰疼": "back_pain",
+    "腰痛": "back_pain",
+    "嗓子疼": "sore_throat",
+    "喉咙疼": "sore_throat",
+    "牙疼": "toothache",
+    "脖子疼": "neck_pain",
+    "肩膀疼": "shoulder_pain",
+    "胸口疼": "chest_pain",
+    "发烧": "fever",
+    "感冒": "cold",
+    "咳嗽": "cough",
+    "头晕": "dizziness",
+    "恶心": "nausea",
+    "拉肚子": "diarrhea",
+    "腹泻": "diarrhea",
+    "过敏": "allergy",
+    "宿醉": "hangover",
+    "失眠": "insomnia",
     "睡觉": "sleep",
     "睡觉了": "sleep",
     "游泳了": "swimming",
@@ -254,7 +278,7 @@ def _semantic_admission_check(
 
     if obs_type == ObservationType.ACTIVITY and category == "activity":
         if activity_emotion_guard.validate_activity_admission(
-            source_text, category=category, value=value
+            source_text, category=category, key=key, value=value
         ):
             return None
         return {

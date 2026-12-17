@@ -105,9 +105,50 @@ SYMPTOM_ACTIVE_RE = re.compile(
 
 # General health symptom lexical evidence for non-lexicon keys (e.g., fever, cough).
 _GENERAL_SYMPTOM_LEXICAL_RE = re.compile(
-    r"发烧|高烧|低烧|烧到|烧得|感冒|着凉|咳嗽|咳得|头晕|晕乎|晕得|恶心|想吐|反胃|"
-    r"拉肚子|腹泻|过敏|发炎|上火|难受|不舒服|疼|痛|酸痛|胀痛|发痒|乏力|没劲|虚弱|发冷|鼻塞|流鼻涕|耳鸣|心慌|胸闷|气短"
+    r"发烧|高烧|低烧|烧到|烧得|发热|感冒|着凉|咳嗽|咳得|头晕|晕乎|晕得|眩晕|恶心|想吐|反胃|"
+    r"拉肚子|腹泻|过敏|发炎|上火|难受|不舒服|疼|痛|酸痛|胀痛|发痒|乏力|没劲|虚弱|发冷|鼻塞|流鼻涕|耳鸣|心慌|胸闷|气短|"
+    r"偏头痛|偏头疼|宿醉|失眠|睡不着|好饿|很饿|饿死了|饿了|"
+    r"\b(?:fever|cold|cough|dizzy|dizziness|nausea|diarrhea|allergy|allergic|fatigue|chills|tinnitus|migraine|hangover|insomnia|hungry|pain|ache)\b",
+    re.I,
 )
+
+# Exact lexical grounding per non-body-part symptom key ("严进宽出": never admit
+# an unrelated symptom key just because the user said "疼" about another part).
+NON_BODY_SYMPTOM_LEXICON: dict[str, re.Pattern] = {
+    "fever": re.compile(r"发烧|高烧|低烧|烧到|烧得|发热|\bfever\b", re.I),
+    "cold": re.compile(r"感冒|着凉|\bcold\b", re.I),
+    "cough": re.compile(r"咳嗽|咳得|干咳|咳痰|\bcough(?:ing)?\b", re.I),
+    "dizziness": re.compile(r"头晕|晕乎|晕得|眩晕|眼花|\bdizz(?:y|iness)\b", re.I),
+    "nausea": re.compile(r"恶心|想吐|反胃|作呕|\bnausea(?:ted)?\b", re.I),
+    "diarrhea": re.compile(r"拉肚子|腹泻|拉稀|\bdiarrhea\b", re.I),
+    "allergy": re.compile(r"过敏|起疹|荨麻疹|\ballerg(?:y|ic)\b", re.I),
+    "inflammation": re.compile(r"发炎|红肿|化脓|\binflammation\b", re.I),
+    "fatigue": re.compile(r"乏力|没劲|虚弱|浑身无力|\bfatigue\b", re.I),
+    "chills": re.compile(r"发冷|畏寒|打寒战|\bchills?\b", re.I),
+    "nasal_congestion": re.compile(r"鼻塞|流鼻涕|流涕|打喷嚏|\bnasal\b|\bcongestion\b", re.I),
+    "tinnitus": re.compile(r"耳鸣|\btinnitus\b", re.I),
+    "palpitation": re.compile(r"心慌|心悸|\bpalpitation\b", re.I),
+    "chest_tightness": re.compile(r"胸闷|气短|喘不上气|\bchest\s+tightness\b", re.I),
+    "itch": re.compile(r"发痒|好痒|很痒|瘙痒|\bitch(?:y|ing)?\b", re.I),
+    "neck_pain": re.compile(r"(?:脖子|颈椎|肩颈).{0,8}(?:疼|痛|酸|僵|不舒服|难受)|\bneck\b", re.I),
+    "shoulder_pain": re.compile(r"(?:肩膀|肩部|肩).{0,8}(?:疼|痛|酸|不舒服|难受)|\bshoulder\b", re.I),
+    "chest_pain": re.compile(r"(?:胸口|胸部|胸).{0,8}(?:疼|痛|不舒服|难受)|\bchest\s+pain\b", re.I),
+    "ear_pain": re.compile(r"(?:耳朵|耳).{0,8}(?:疼|痛|不舒服|难受)|\bearache\b|\bear\s+pain\b", re.I),
+    "migraine": re.compile(r"偏头痛|偏头疼|\bmigraine\b", re.I),
+    "hangover": re.compile(r"宿醉|\bhangover\b", re.I),
+    "insomnia": re.compile(r"失眠|睡不着|\binsomnia\b", re.I),
+    "hunger": re.compile(r"好饿|很饿|饿死了|饿了|\bhung(?:ry|er)\b", re.I),
+    "soreness": re.compile(r"酸痛|浑身酸|肌肉酸|\bsore(?:ness)?\b", re.I),
+}
+
+_GENERIC_SYMPTOM_TOKENS = frozenset({
+    "pain", "ache", "discomfort", "symptom", "ill", "sick", "issue", "problem", "health", "sore",
+})
+
+_BODY_KEY_TO_PARTS: dict[str, tuple[str, ...]] = {}
+for _part, _k, _ in SYMPTOM_LEXICON:
+    _BODY_KEY_TO_PARTS.setdefault(_k, ())
+    _BODY_KEY_TO_PARTS[_k] = _BODY_KEY_TO_PARTS[_k] + (_part,)
 
 # Split into clauses while keeping trailing `?`/`？` attached to the preceding clause.
 _CLAUSE_SPLIT_RE = re.compile(r"(?<=[?？])|[，,。！!；;\n\r]+")
@@ -223,6 +264,26 @@ def is_valid_resolve_text(text: str) -> bool:
     return False
 
 
+def _unlisted_key_grounded(key: str, clauses: List[str]) -> bool:
+    """For an unlisted symptom key (e.g. 'rash', 'wrist_pain'), require its specific
+    non-generic English tokens to appear in a vetted clause alongside symptom wording."""
+    tokens = [
+        t for t in re.split(r"[^a-z0-9]+", (key or "").lower())
+        if len(t) >= 3 and t not in _GENERIC_SYMPTOM_TOKENS
+    ]
+    if not tokens:
+        return False
+    for clause in clauses:
+        if all(re.search(rf"\b{re.escape(tok)}\b", clause, re.I) for tok in tokens):
+            if _GENERAL_SYMPTOM_LEXICAL_RE.search(clause) or re.search(
+                r"\b(?:hurt|hurts|hurting|ache|aches|aching|pain|sore|rash|cramp|ulcer|gout)\b",
+                clause,
+                re.I,
+            ):
+                return True
+    return False
+
+
 def validate_symptom_admission(
     source_text: str,
     *,
@@ -231,18 +292,17 @@ def validate_symptom_admission(
 ) -> bool:
     """Conservative admission gate for active health symptoms (validator layer).
 
-    Rejects quoted dialogue, reported speech/jokes, pure questions, negations,
-    hypotheticals, and (for self) non-self statements.
+    Enforces "严进宽出": rejects quoted dialogue, reported speech/jokes, pure
+    questions, negations, hypotheticals, (for self) non-self statements, AND
+    key-mismatched proposals (e.g. user says "我腿疼" must NEVER admit
+    "headache", "migraine", or any unrelated symptom key).
     """
     if not source_text or not source_text.strip():
         return False
+    norm_key = (key or "").strip().lower()
+    lexicon_keys = {k for _, k, _ in SYMPTOM_LEXICON}
+
     if is_self:
-        lexicon_keys = {k for _, k, _ in SYMPTOM_LEXICON}
-        if key in lexicon_keys:
-            extracted = {k for k, _ in extract_self_symptoms(source_text)}
-            return key in extracted
-        # Non-lexicon health symptom (e.g. fever, cough, dizziness):
-        # still requires at least one valid self-declarative clause with symptom wording.
         if _message_has_joke_or_forward_frame(source_text):
             clauses = [
                 c for c in _valid_declarative_clauses(source_text, is_self=True)
@@ -250,8 +310,40 @@ def validate_symptom_admission(
             ]
         else:
             clauses = _valid_declarative_clauses(source_text, is_self=True)
-        return any(_GENERAL_SYMPTOM_LEXICAL_RE.search(c) for c in clauses)
+        if not clauses:
+            return False
 
-    # Family member symptom (is_self=False): still reject quotes/questions/jokes/negation.
+        if norm_key in lexicon_keys:
+            extracted = {k for k, _ in extract_self_symptoms(source_text)}
+            if norm_key in extracted:
+                return True
+            # Also accept explicit English self-report for a lexicon key (e.g. "I have a headache").
+            eng_pat = re.compile(rf"\b{re.escape(norm_key.replace('_', ' '))}\b|\b{re.escape(norm_key)}\b", re.I)
+            return any(eng_pat.search(c) for c in clauses)
+
+        if norm_key in NON_BODY_SYMPTOM_LEXICON:
+            pat = NON_BODY_SYMPTOM_LEXICON[norm_key]
+            return any(pat.search(c) for c in clauses)
+
+        if not norm_key:
+            return any(_GENERAL_SYMPTOM_LEXICAL_RE.search(c) for c in clauses)
+
+        return _unlisted_key_grounded(norm_key, clauses)
+
+    # Family member symptom (is_self=False): still reject quotes/questions/jokes/negation
+    # and require key-specific lexical grounding.
     clauses = _valid_declarative_clauses(source_text, is_self=False)
-    return any(_GENERAL_SYMPTOM_LEXICAL_RE.search(c) for c in clauses)
+    if not clauses:
+        return False
+    if norm_key in lexicon_keys:
+        parts = _BODY_KEY_TO_PARTS.get(norm_key, ())
+        return any(
+            any(p in c for p in parts) and _GENERAL_SYMPTOM_LEXICAL_RE.search(c)
+            for c in clauses
+        )
+    if norm_key in NON_BODY_SYMPTOM_LEXICON:
+        pat = NON_BODY_SYMPTOM_LEXICON[norm_key]
+        return any(pat.search(c) for c in clauses)
+    if not norm_key:
+        return any(_GENERAL_SYMPTOM_LEXICAL_RE.search(c) for c in clauses)
+    return _unlisted_key_grounded(norm_key, clauses)

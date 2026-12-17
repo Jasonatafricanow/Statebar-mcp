@@ -320,6 +320,27 @@ def extract_self_emotions(text: str) -> List[Tuple[str, str, Dict[str, Any]]]:
     return found
 
 
+# Key-specific lexical patterns for validator-layer emotion admission ("严进宽出").
+# Each canonical emotion key requires lexical evidence matching THAT specific emotion
+# (e.g. "今天挺开心的" must never admit "sad" or "anxious").
+_EMOTION_VALIDATOR_PATTERNS: Dict[str, re.Pattern] = {
+    "sad": re.compile(r"不开心|心情不好|心情很差|心情差|心情低落|难过|伤心|低落|沮丧|委屈|失落|\b(?:emo|sad|depressed|down)\b", re.I),
+    "anxious": re.compile(r"焦虑|焦躁|忐忑|发慌|心慌|紧张|不安|\b(?:anxious|anxiety|nervous)\b", re.I),
+    "stressed": re.compile(r"压力|亚历山大|紧绷|喘不过气|\bstress(?:ed)?\b", re.I),
+    "frustrated": re.compile(r"烦躁|心烦|烦死|很烦|好烦|太烦|有点烦|挺烦|憋屈|郁闷|抓狂|窝火|闹心|\bfrustrat(?:ed|ing)\b", re.I),
+    "angry": re.compile(r"生气|气死|气炸|很气|好气|太气|火大|恼火|愤怒|来气|\bangry\b|\bfurious\b", re.I),
+    "overwhelmed": re.compile(r"快崩了|崩溃|撑不住|顶不住|心累|\boverwhelmed\b", re.I),
+    "lonely": re.compile(r"孤单|寂寞|\blonely\b", re.I),
+    "tired": re.compile(r"筋疲力尽|累死|累瘫|好累|很累|太累|有点累|挺累|特别累|超累|疲惫|疲倦|没电了|乏了|困死|好困|很困|太困|有点困|\b(?:tired|exhausted|sleepy)\b", re.I),
+    "bored": re.compile(r"无聊|\bbored\b", re.I),
+    "relieved": re.compile(r"松了口气|松口气|释怀|轻松多了|踏实多了|轻松了|\brelieved\b", re.I),
+    "happy": re.compile(r"心情很好|心情不错|心情好|开心|高兴|愉快|好爽|很爽|超爽|爽死|美滋滋|欣慰|舒坦|\b(?:happy|glad|joyful)\b", re.I),
+    "excited": re.compile(r"兴奋|激动|超期待|好期待|很期待|\bexcited\b", re.I),
+    "calm": re.compile(r"平静|安心|踏实|放松|舒心|\b(?:calm|relaxed|peaceful)\b", re.I),
+}
+_UNHAPPY_MASK_RE = re.compile(r"不开心|不高兴|不愉快")
+
+
 def validate_emotion_admission(
     source_text: str,
     *,
@@ -327,7 +348,10 @@ def validate_emotion_admission(
     value: str = "",
     is_resolve: bool = False,
 ) -> bool:
-    """Conservative admission gate for emotion observations (validator layer)."""
+    """Conservative admission gate for emotion observations (validator layer).
+
+    Requires lexical grounding for the SPECIFIC proposed emotion key ("严进宽出").
+    """
     if not source_text or not source_text.strip():
         return False
     if is_resolve or value in ("improving", "resolved"):
@@ -352,10 +376,27 @@ def validate_emotion_admission(
         )
     if not clauses:
         return False
+    norm_key = (key or "").strip().lower()
     # Reject if the user explicitly negated/resolved this exact emotion key.
-    if key and any(k == key for k, _ in extract_self_emotion_resolutions(source_text)):
+    if norm_key and any(k == norm_key for k, _ in extract_self_emotion_resolutions(source_text)):
         return False
-    return any(_GENERAL_EMOTION_LEXICAL_RE.search(c) for c in clauses)
+    if norm_key in _EMOTION_VALIDATOR_PATTERNS:
+        pat = _EMOTION_VALIDATOR_PATTERNS[norm_key]
+        for clause in clauses:
+            check_clause = _UNHAPPY_MASK_RE.sub(" ", clause) if norm_key == "happy" else clause
+            if pat.search(check_clause):
+                return True
+        return False
+    if not norm_key:
+        return any(_GENERAL_EMOTION_LEXICAL_RE.search(c) for c in clauses)
+    # Unknown emotion key: require explicit key word grounding in a vetted clause.
+    tokens = [t for t in re.split(r"[^a-z0-9]+", norm_key) if len(t) >= 3]
+    if not tokens:
+        return False
+    return any(
+        all(re.search(rf"\b{re.escape(tok)}\b", c, re.I) for tok in tokens)
+        for c in clauses
+    )
 
 
 def build_emotion_details(raw: Dict[str, Any], source_text: str, key: str) -> Dict[str, Any]:
@@ -584,17 +625,49 @@ def extract_self_activities(text: str) -> List[Tuple[str, str, Dict[str, Any]]]:
     return found
 
 
+# Key-specific lexical patterns for validator-layer activity admission ("严进宽出").
+_ACTIVITY_VALIDATOR_PATTERNS: Dict[str, re.Pattern] = {
+    "meeting": re.compile(r"开会|开完会|视频会议|例会|会议|复盘会|\bmeeting\b", re.I),
+    "coding": re.compile(r"写代码|敲代码|改代码|写完代码|代码|编程|调试|开发|\bcod(?:ing|e)\b|\bdebug(?:ging)?\b", re.I),
+    "work": re.compile(r"工作|办公|写方案|写文档|写报告|写完方案|写完文档|忙完工作|干活|上班|\bwork(?:ing)?\b", re.I),
+    "overtime_work": re.compile(r"加班|加完班|\bovertime\b", re.I),
+    "driving": re.compile(r"开车|驾车|自驾|\bdriv(?:ing|e)\b", re.I),
+    "commuting": re.compile(r"通勤|坐地铁|挤地铁|坐公交|上班路上|下班路上|\bcommut(?:ing|e)\b", re.I),
+    "meal": re.compile(r"吃饭|吃早饭|吃午饭|吃晚饭|吃宵夜|吃完饭|吃完早饭|吃完午饭|吃完晚饭|干饭|用餐|\bmeal\b|\beating\b", re.I),
+    "lunch": re.compile(r"午饭|午餐|中饭|\blunch\b", re.I),
+    "dinner": re.compile(r"晚饭|晚餐|\bdinner\b", re.I),
+    "breakfast": re.compile(r"早饭|早餐|\bbreakfast\b", re.I),
+    "cooking": re.compile(r"做饭|炒菜|做完饭|下厨|煮饭|\bcook(?:ing)?\b", re.I),
+    "swimming": re.compile(r"游泳|游完泳|泳池|游了|\bswim(?:ming|med|swam)?\b", re.I),
+    "running": re.compile(r"跑步|跑完步|慢跑|夜跑|晨跑|跑了|\brun(?:ning|ran)?\b|\bjog(?:ging)?\b", re.I),
+    "gym": re.compile(r"健身|健完身|撸铁|举铁|健身房|\bgym\b", re.I),
+    "exercise": re.compile(r"运动|锻炼|有氧|帕梅拉|力量训练|\bexercise\b|\bworkout\b", re.I),
+    "reading": re.compile(r"看书|看完书|读书|阅读|\bread(?:ing)?\b", re.I),
+    "studying": re.compile(r"学习|上课|上完课|复习|备考|\bstudy(?:ing)?\b", re.I),
+    "calligraphy": re.compile(r"书法|写书法|写完书法|练字|练完字|写字|\bcalligraphy\b", re.I),
+    "parenting": re.compile(r"带娃|陪娃|哄娃|带完娃|哄完娃|接娃|送娃|\bparenting\b", re.I),
+    "shopping": re.compile(r"逛街|买菜|买完菜|购物|\bshop(?:ping)?\b", re.I),
+    "watching": re.compile(r"看电影|看完电影|看剧|追剧|看视频|\bwatch(?:ing)?\b", re.I),
+    "resting": re.compile(r"休息|歇会|歇一会|躺会|\brest(?:ing)?\b", re.I),
+    "business_trip": re.compile(r"出差|出完差|\bbusiness\s+trip\b", re.I),
+    "travel": re.compile(r"旅行|旅游|出去玩|\btravel(?:ing|ling)?\b", re.I),
+    "housework": re.compile(r"家务|打扫|扫地|拖地|洗碗|洗衣服|\bhousework\b", re.I),
+}
+
+
 def validate_activity_admission(
     source_text: str,
     *,
     category: str = "activity",
+    key: str = "",
     value: str = "",
 ) -> bool:
     """Conservative discourse gate for host/LLM-proposed activity observations.
 
     Health/medication and empty-source unit calls pass through; conversational
     activity assertions must not come solely from quotes, questions, jokes,
-    negations, hypotheticals, or third-person statements.
+    negations, hypotheticals, or third-person statements, and known activity
+    keys require matching lexical evidence in the vetted clauses ("严进宽出").
     """
     if category != "activity":
         return True
@@ -615,6 +688,22 @@ def validate_activity_admission(
     if not is_completed_activity_value(value):
         if all(_ACTIVITY_FUTURE_RE.search(c) and not _PRESENT_ANCHOR_RE.search(c) for c in clauses):
             return False
+    norm_key = (key or "").strip().lower()
+    if norm_key in _ACTIVITY_VALIDATOR_PATTERNS:
+        pat = _ACTIVITY_VALIDATOR_PATTERNS[norm_key]
+        if not any(pat.search(c) for c in clauses):
+            return False
+    elif norm_key:
+        from ..synonyms import match_workout
+        joined = "，".join(clauses)
+        matched, _, _ = match_workout(norm_key.replace("_", " "), joined)
+        if not matched:
+            tokens = [t for t in re.split(r"[^a-z0-9]+", norm_key) if len(t) >= 3]
+            if not tokens or not any(
+                all(re.search(rf"\b{re.escape(tok)}\b", c, re.I) for tok in tokens)
+                for c in clauses
+            ):
+                return False
     return True
 
 
