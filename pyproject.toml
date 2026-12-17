@@ -10,7 +10,7 @@ readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "MIT" }
 authors = [{ name = "statebar-mcp contributors" }]
-keywords = ["mcp", "agent", "memory", "user-state", "context"]
+keywords = ["mcp", "mcp-server", "model-context-protocol", "agent", "memory", "user-state", "context", "local-first"]
 classifiers = [
     "Development Status :: 4 - Beta",
     "Intended Audience :: Developers",
@@ -22,6 +22,11 @@ classifiers = [
 # The MCP stdio transport speaks the MCP JSON-RPC protocol directly and is
 # verified against the official `mcp` SDK; it is NOT required at runtime.
 dependencies = []
+
+[project.urls]
+Homepage = "https://github.com/Jasonatafricanow/Statebar-mcp"
+Repository = "https://github.com/Jasonatafricanow/Statebar-mcp"
+Issues = "https://github.com/Jasonatafricanow/Statebar-mcp/issues"
 
 [project.optional-dependencies]
 dev = ["pytest>=8"]
