@@ -28,6 +28,47 @@ TTL_EMOTION_DEFAULT_HOURS = 4.0
 TTL_AWAKE_HOURS = 16.0
 TTL_SLEEP_HOURS = 12.0
 
+# Hard upper-bound TTL caps (hours) per category/key ("严进宽出": no short-term
+# user state may ever linger indefinitely due to missing or absurd valid_until).
+MAX_TTL_HOURS_BY_CATEGORY = {
+    "health": 6.0,
+    "activity": 4.0,
+    "emotion": 4.0,
+    "sleep": 18.0,
+    "planning": 72.0,
+}
+MAX_TTL_HOURS_BY_KEY = {
+    "awake": 18.0,
+    "sleeping": 14.0,
+}
+MAX_TTL_DEFAULT_HOURS = 24.0
+
+
+def max_ttl_hours(category: str, key: str = "") -> float:
+    """Return the hard TTL ceiling in hours for a (category, key) pair."""
+    k = (key or "").strip().lower()
+    if k in MAX_TTL_HOURS_BY_KEY:
+        return MAX_TTL_HOURS_BY_KEY[k]
+    cat = (category or "").strip().lower()
+    return MAX_TTL_HOURS_BY_CATEGORY.get(cat, MAX_TTL_DEFAULT_HOURS)
+
+
+def clamp_valid_until(
+    category: str,
+    key: str,
+    observed_at: datetime,
+    valid_until: datetime | None,
+) -> datetime:
+    """Guarantee every state has a bounded valid_until within the category's hard TTL cap."""
+    cap = observed_at + timedelta(hours=max_ttl_hours(category, key))
+    if valid_until is None:
+        return cap
+    if valid_until > cap:
+        return cap
+    if valid_until < observed_at:
+        return observed_at
+    return valid_until
+
 # A cancelled plan stays briefly conversational (recently-cancelled bucket).
 CANCEL_RELEVANT_HOURS = 6.0
 
@@ -168,7 +209,16 @@ def lazy_expire(states: List[State], now: datetime) -> Tuple[List[StateTransitio
         # forever. TTL/semantic windows apply to every status with a valid_until.
         if state.status in (StateStatus.EXPIRED,):
             continue
-        if state.valid_until is not None and state.valid_until < now:
+        # Also enforce hard TTL ceiling against legacy/corrupted rows whose
+        # valid_until is missing or unreasonably far in the future.
+        anchor = state.last_observed_at or state.updated_at or state.created_at
+        cap_until = anchor + timedelta(hours=max_ttl_hours(state.category, state.key))
+        effective_until = (
+            min(state.valid_until, cap_until)
+            if state.valid_until is not None
+            else cap_until
+        )
+        if effective_until < now:
             transitions.append(
                 StateTransition(
                     state_id=state.state_id,
@@ -180,6 +230,7 @@ def lazy_expire(states: List[State], now: datetime) -> Tuple[List[StateTransitio
                 )
             )
             state.status = StateStatus.EXPIRED
+            state.valid_until = effective_until
             state.updated_at = now
             mutated.append(state)
     return transitions, mutated

@@ -29,8 +29,9 @@ from __future__ import annotations
 import logging
 import hashlib
 import queue
+import re
 import threading
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from typing import Any, Dict, List, Optional
 
 from .extractor.fast_overlay import SYMPTOM_LEXICON, FastOverlayExtractor
@@ -40,7 +41,7 @@ from . import sleep_episodes
 from . import reports
 from .health_sync import HealthSync
 from . import family
-from .lifecycle import lazy_expire
+from .lifecycle import lazy_expire, max_ttl_hours
 from .models import (
     Certainty,
     ObserveRequest,
@@ -51,6 +52,8 @@ from .models import (
     SourceType,
     State,
     StateStatus,
+    TimeExpr,
+    parse_dt,
     utc_now,
 )
 from .reconciler import Reconciler
@@ -63,6 +66,26 @@ from .. import __version__
 
 _SENTINEL = object()
 _WORKER_JOIN_TIMEOUT_S = 5.0
+
+VALID_PROBE_KINDS = frozenset({
+    "workbench_human",
+    "hid",
+    "health_device",
+    "homehub",
+    "external_bus",
+})
+_SIGNAL_CATEGORIES = frozenset({"sleep", "activity", "health", "emotion", "planning"})
+_SIGNAL_STATUSES = frozenset({
+    "",
+    "active",
+    "in_progress",
+    "completed",
+    "resolved",
+    "cancelled",
+    "planned",
+    "tentative",
+})
+_SIGNAL_KEY_RE = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
 
 
 class UserStateService:
@@ -96,6 +119,7 @@ class UserStateService:
         self._in_flight: set = set()
         self._in_flight_lock = threading.Lock()
         self._symptoms_queued = False
+        self._last_prune_at: Optional[datetime] = None
 
     # ------------------------------------------------------------------ observe
 
@@ -911,8 +935,251 @@ class UserStateService:
 
     # ----------------------------------------------------------------- snapshot
 
+    def _maybe_auto_prune(self) -> None:
+        """Throttled natural-decay physical cleanup (at most once per 6 hours)."""
+        now = self._now_fn()
+        if self._last_prune_at is not None and (now - self._last_prune_at) < timedelta(hours=6):
+            return
+        self._last_prune_at = now
+        try:
+            self.store.prune_expired(now)
+        except Exception:
+            logger.debug("auto-prune skipped", exc_info=True)
+
     def build_snapshot(self, subject_id: str, query: str = "") -> Snapshot:
-        return self.snapshot_builder.build(subject_id, query=query)
+        snap = self.snapshot_builder.build(subject_id, query=query)
+        self._maybe_auto_prune()
+        return snap
+
+    def prune_expired(
+        self,
+        *,
+        state_retention_days: int = 7,
+        observation_retention_days: int = 30,
+    ) -> Dict[str, int]:
+        """Physically prune expired/terminal states and aged historical observations."""
+        now = self._now_fn()
+        self._last_prune_at = now
+        return self.store.prune_expired(
+            now,
+            state_retention_days=state_retention_days,
+            observation_retention_days=observation_retention_days,
+        )
+
+    def purge(
+        self,
+        *,
+        subject_id: Optional[str] = None,
+        before: Optional[datetime] = None,
+        source_platform: Optional[str] = None,
+        event_prefix: Optional[str] = None,
+        include_sleep_and_reports: bool = False,
+        reset_all: bool = False,
+        dry_run: bool = True,
+    ) -> Dict[str, Any]:
+        """Targeted cleanup of dev/test dummy data or filtered records."""
+        return self.store.purge(
+            subject_id=subject_id,
+            before=before,
+            source_platform=source_platform,
+            event_prefix=event_prefix,
+            include_sleep_and_reports=include_sleep_and_reports,
+            reset_all=reset_all,
+            dry_run=dry_run,
+        )
+
+    # ------------------------------------------------------- structured signals
+
+    def ingest_signals(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        """Minimal structured signal ingestion for trusted external probes / HomeHub bus.
+
+        Bypasses natural-language lexical guards (signals are deterministic sensor/human
+        telemetry, never LLM conversation guesses) while enforcing strict probe_kind
+        allowlisting, category/key validation, hard TTL caps, event idempotency, and
+        the Reconciler's timestamp ordering guards.
+        """
+        if not isinstance(payload, dict):
+            raise ValueError("payload must be a JSON object")
+        subject_id = str(payload.get("subject_id") or "").strip()
+        event_id = str(payload.get("event_id") or "").strip()
+        probe_id = str(payload.get("probe_id") or "").strip()[:80]
+        probe_kind = str(payload.get("probe_kind") or "").strip().lower()
+        if not subject_id:
+            raise ValueError("subject_id is required")
+        if not event_id:
+            raise ValueError("event_id is required")
+        if not probe_id:
+            raise ValueError("probe_id is required")
+        if probe_kind not in VALID_PROBE_KINDS:
+            raise ValueError(
+                f"probe_kind must be one of {sorted(VALID_PROBE_KINDS)} "
+                f"(got {probe_kind!r}; headless/background agents must not emit human signals)"
+            )
+        raw_signals = payload.get("signals")
+        if not isinstance(raw_signals, list) or not (1 <= len(raw_signals) <= 20):
+            raise ValueError("signals must be a non-empty list of at most 20 items")
+
+        obs_at_raw = payload.get("observed_at")
+        observed_at = parse_dt(obs_at_raw) if obs_at_raw else self._now_fn()
+
+        existing = self.store.get_event(subject_id, event_id)
+        if existing is not None and existing["status"] == "complete":
+            return {
+                "status": "duplicate",
+                "subject_id": subject_id,
+                "event_id": event_id,
+                "probe_id": probe_id,
+                "probe_kind": probe_kind,
+                "accepted": 0,
+                "rejected": 0,
+                "rejected_items": [],
+                "changed_states": [],
+            }
+
+        source_type = (
+            SourceType.HEALTH if probe_kind == "health_device" else SourceType.SYSTEM
+        )
+        source = Source(
+            type=source_type,
+            platform=f"probe:{probe_kind}",
+            session_id=probe_id,
+            message_id=event_id,
+        )
+
+        validated_obs: List[Observation] = []
+        rejected_items: List[Dict[str, str]] = []
+        for idx, item in enumerate(raw_signals):
+            if not isinstance(item, dict):
+                rejected_items.append({"index": str(idx), "code": "invalid_item", "reason": "signal must be an object"})
+                continue
+            category = str(item.get("category") or "").strip().lower()
+            key = str(item.get("key") or "").strip().lower()
+            status = str(item.get("status") or "active").strip().lower()
+            value = str(item.get("value") or "").strip()[:120]
+            certainty = str(item.get("certainty") or Certainty.CONFIRMED).strip().lower()
+            if category not in _SIGNAL_CATEGORIES:
+                rejected_items.append({"index": str(idx), "code": "invalid_category", "reason": f"unsupported category {category!r}"})
+                continue
+            if not _SIGNAL_KEY_RE.match(key):
+                rejected_items.append({"index": str(idx), "code": "invalid_key", "reason": f"key must match [a-z][a-z0-9_]* (got {key!r})"})
+                continue
+            if category == "sleep" and key not in ("awake", "sleeping"):
+                rejected_items.append({"index": str(idx), "code": "invalid_sleep_key", "reason": "sleep category only accepts key 'awake' or 'sleeping'"})
+                continue
+            if status not in _SIGNAL_STATUSES:
+                rejected_items.append({"index": str(idx), "code": "invalid_status", "reason": f"unsupported status {status!r}"})
+                continue
+            if certainty not in Certainty.ALL:
+                rejected_items.append({"index": str(idx), "code": "invalid_certainty", "reason": f"invalid certainty {certainty!r}"})
+                continue
+
+            try:
+                confidence = max(0.0, min(1.0, float(item.get("confidence", 1.0))))
+            except (TypeError, ValueError):
+                confidence = 1.0
+
+            details: Dict[str, Any] = {
+                "probe_id": probe_id,
+                "probe_kind": probe_kind,
+            }
+            raw_ttl = item.get("ttl_seconds")
+            if raw_ttl is not None and raw_ttl != "":
+                try:
+                    ttl_sec = int(raw_ttl)
+                except (TypeError, ValueError):
+                    rejected_items.append({"index": str(idx), "code": "invalid_ttl", "reason": "ttl_seconds must be an integer"})
+                    continue
+                max_sec = int(max_ttl_hours(category, key) * 3600)
+                if ttl_sec < 60:
+                    rejected_items.append({"index": str(idx), "code": "invalid_ttl", "reason": "ttl_seconds must be >= 60"})
+                    continue
+                details["ttl_seconds"] = min(ttl_sec, max_sec)
+
+            meta = item.get("meta")
+            if isinstance(meta, dict):
+                kept = 0
+                for mk, mv in meta.items():
+                    if kept >= 8:
+                        break
+                    sk = str(mk).strip()[:40]
+                    if not sk or sk in ("probe_id", "probe_kind", "ttl_seconds"):
+                        continue
+                    if isinstance(mv, (str, int, float, bool)):
+                        details[sk] = mv[:120] if isinstance(mv, str) else mv
+                        kept += 1
+                if "detail" not in details and isinstance(details.get("focus_title"), str) and details["focus_title"]:
+                    details["detail"] = details["focus_title"][:80]
+
+            # Map structured signal into canonical ObservationType
+            if category == "sleep":
+                obs_type = ObservationType.AWAKE if key == "awake" else ObservationType.SLEEP
+                obs_val = value or key
+            elif category == "activity":
+                if status == "resolved":
+                    obs_type = ObservationType.RESOLVE
+                    obs_val = value or "completed"
+                    details["phase"] = "completed"
+                elif status == "completed":
+                    obs_type = ObservationType.ACTIVITY
+                    obs_val = "completed"
+                    details["phase"] = "completed"
+                else:
+                    obs_type = ObservationType.ACTIVITY
+                    obs_val = value or "in_progress"
+                    details["phase"] = "in_progress"
+            elif category == "health":
+                obs_type = ObservationType.RESOLVE if status == "resolved" else ObservationType.SYMPTOM
+                obs_val = value or ("resolved" if status == "resolved" else "active")
+            elif category == "emotion":
+                obs_type = ObservationType.RESOLVE if status == "resolved" else ObservationType.EMOTION
+                obs_val = value or ("resolved" if status == "resolved" else "moderate")
+            else:  # planning
+                obs_type = ObservationType.CANCEL if status == "cancelled" else ObservationType.PLAN
+                obs_val = value or key
+
+            validated_obs.append(
+                Observation(
+                    subject_id=subject_id,
+                    event_id=event_id,
+                    observation_index=len(validated_obs),
+                    type=obs_type,
+                    category=category,
+                    key=key,
+                    value=obs_val,
+                    certainty=certainty,
+                    time_expression=TimeExpr.NOW,
+                    source=source,
+                    observed_at=observed_at,
+                    confidence=confidence,
+                    raw_payload=f"[signal:{probe_kind}/{probe_id}] {category}:{key}={obs_val}",
+                    details=details,
+                )
+            )
+
+        changed_states: List[Dict[str, Any]] = []
+        with self.store.transaction():
+            if existing is None:
+                self.store.try_ingest_event(subject_id, event_id, observed_at, status="pending")
+            if validated_obs:
+                stored = self.store.insert_observations(validated_obs)
+                for obs in stored:
+                    mutated = self.reconciler.apply(obs)
+                    for st in mutated:
+                        changed_states.append(st.to_dict())
+                self.store.mark_observations_reconciled(subject_id, event_id, stored)
+            self.store.set_event_status(subject_id, event_id, "complete")
+
+        return {
+            "status": "accepted" if validated_obs else "rejected",
+            "subject_id": subject_id,
+            "event_id": event_id,
+            "probe_id": probe_id,
+            "probe_kind": probe_kind,
+            "accepted": len(validated_obs),
+            "rejected": len(rejected_items),
+            "rejected_items": rejected_items,
+            "changed_states": changed_states,
+        }
 
     def get_snapshot(self, subject_id: str, query: str = "") -> Snapshot:
         return self.build_snapshot(subject_id, query=query)

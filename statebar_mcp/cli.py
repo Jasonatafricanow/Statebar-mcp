@@ -29,6 +29,21 @@ def main(argv=None) -> int:
     p_health = sub.add_parser("health", help="print service health (CLI check)")
     p_health.set_defaults(func=_cmd_health)
 
+    p_prune = sub.add_parser("prune", help="prune expired/terminal states and aged observations")
+    p_prune.add_argument("--state-days", type=int, default=7, help="retention days for terminal/expired states (default 7)")
+    p_prune.add_argument("--obs-days", type=int, default=30, help="retention days for historical observations (default 30)")
+    p_prune.set_defaults(func=_cmd_prune)
+
+    p_purge = sub.add_parser("purge", help="purge dev/test dummy data or filtered records (dry-run by default)")
+    p_purge.add_argument("--subject", default=None, help="filter by subject_id")
+    p_purge.add_argument("--before", default=None, help="purge records observed before ISO8601 timestamp")
+    p_purge.add_argument("--source-platform", default=None, help="filter by source_platform (e.g. cli, dev, test)")
+    p_purge.add_argument("--event-prefix", default=None, help="filter by event_id prefix (e.g. dev-, test-)")
+    p_purge.add_argument("--include-sleep-and-reports", action="store_true", help="also purge matching sleep_episodes and life_reports")
+    p_purge.add_argument("--reset-all", action="store_true", help="wipe all short-term state tables (combine with --include-sleep-and-reports for full reset)")
+    p_purge.add_argument("--apply", action="store_true", help="actually delete matched records (without --apply, runs as dry-run)")
+    p_purge.set_defaults(func=_cmd_purge)
+
     args = parser.parse_args(argv)
     if args.command is None:
         return _cmd_mcp(args)
@@ -107,6 +122,46 @@ def _cmd_health(args) -> int:
     service, cfg = _build_service(args.db)
     try:
         print(json.dumps(service.healthcheck(), ensure_ascii=False, indent=2))
+    finally:
+        service.close()
+    return 0
+
+
+def _cmd_prune(args) -> int:
+    import json
+
+    service, _cfg = _build_service(args.db)
+    try:
+        result = service.prune_expired(
+            state_retention_days=args.state_days,
+            observation_retention_days=args.obs_days,
+        )
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+    finally:
+        service.close()
+    return 0
+
+
+def _cmd_purge(args) -> int:
+    import json
+    from .core.models import parse_dt
+
+    service, _cfg = _build_service(args.db)
+    try:
+        before_dt = parse_dt(args.before) if args.before else None
+        result = service.purge(
+            subject_id=args.subject,
+            before=before_dt,
+            source_platform=args.source_platform,
+            event_prefix=args.event_prefix,
+            include_sleep_and_reports=bool(args.include_sleep_and_reports),
+            reset_all=bool(args.reset_all),
+            dry_run=not bool(args.apply),
+        )
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+    except ValueError as exc:
+        print(json.dumps({"error": str(exc)}, ensure_ascii=False), file=sys.stderr)
+        return 2
     finally:
         service.close()
     return 0

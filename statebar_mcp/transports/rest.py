@@ -3,6 +3,7 @@
 Stdlib-only HTTP server exposing the frozen Contract:
 
     POST /v1/observe             {"subject_id","event_id","text","observed_at","source"}
+    POST /v1/signals             {"subject_id","event_id","probe_id","probe_kind","observed_at","signals":[...]}
     GET  /v1/snapshot            ?subject_id=&query=
     GET  /v1/context-candidates  ?subject_id=
     GET  /v1/state               ?subject_id=&category=&key=
@@ -258,6 +259,9 @@ class _Handler(BaseHTTPRequestHandler):
             if path == "/v1/observe":
                 body = self._read_json_body()
                 self._send_json(200, self.contract.observe(body))
+            elif path == "/v1/signals":
+                body = self._read_json_body()
+                self._send_json(200, self.contract.ingest_signals(body))
             elif path == "/v1/sleep/import":
                 body = self._read_json_body()
                 self._send_json(200, self.contract.sleep_import(body))
