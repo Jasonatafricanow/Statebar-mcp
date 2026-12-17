@@ -15,7 +15,7 @@ def main(argv=None) -> int:
         "--db", default=None,
         help="SQLite path (default: ~/.statebar-mcp/user_state.db)",
     )
-    sub = parser.add_subparsers(dest="command", required=True)
+    sub = parser.add_subparsers(dest="command", required=False)
 
     p_mcp = sub.add_parser("mcp", help="MCP stdio server (default, no daemon)")
     p_mcp.set_defaults(func=_cmd_mcp)
@@ -30,6 +30,8 @@ def main(argv=None) -> int:
     p_health.set_defaults(func=_cmd_health)
 
     args = parser.parse_args(argv)
+    if args.command is None:
+        return _cmd_mcp(args)
     return args.func(args)
 
 
