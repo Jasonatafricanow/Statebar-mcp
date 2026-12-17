@@ -128,6 +128,133 @@ def test_matching_non_body_symptom_is_admitted():
         svc.close()
 
 
+def test_common_symptom_keys_and_llm_aliases_admitted_while_media_clarity_rejected():
+    """Regression: LLM synonym keys like runny_nose, cold_symptoms, groggy, skin_itching
+    must be admitted on grounded Chinese self-reports, while photo-clarity phrases and
+    mismatched/negated/third-person statements remain strictly rejected."""
+    svc, store, clock = _make_service()
+    try:
+        msg = "可不怎么样，昨天晚上有点感冒的感觉轻微流鼻涕，然后刚刚和直接被叫醒似的，有点不清晰"
+        r1 = svc.observe(
+            ObserveRequest(
+                subject_id="u",
+                event_id="sym-cold-1",
+                text=msg,
+                source=Source(type="conversation", platform="telegram"),
+                observed_at=clock(),
+                observations=[
+                    {
+                        "type": "symptom",
+                        "category": "health",
+                        "key": "runny_nose",
+                        "value": "mild",
+                        "certainty": "confirmed",
+                        "time_expression": "now",
+                        "raw_payload": "昨天晚上有点感冒的感觉轻微流鼻涕",
+                    },
+                    {
+                        "type": "symptom",
+                        "category": "health",
+                        "key": "cold_symptoms",
+                        "value": "mild",
+                        "certainty": "confirmed",
+                        "time_expression": "now",
+                        "raw_payload": "昨天晚上有点感冒的感觉轻微流鼻涕",
+                    },
+                    {
+                        "type": "symptom",
+                        "category": "health",
+                        "key": "groggy",
+                        "value": "mild",
+                        "certainty": "confirmed",
+                        "time_expression": "now",
+                        "raw_payload": "刚刚和直接被叫醒似的，有点不清晰",
+                    },
+                ],
+            )
+        )
+        assert r1["host_rejected"] == 0
+        assert store.get_state("u", "health", "runny_nose") is not None
+        assert store.get_state("u", "health", "cold_symptoms") is not None
+        assert store.get_state("u", "health", "groggy") is not None
+
+        r2 = svc.observe(
+            ObserveRequest(
+                subject_id="u",
+                event_id="sym-itch-1",
+                text="今天浑身刺挠，还打喷嚏",
+                source=Source(type="conversation", platform="telegram"),
+                observed_at=clock(),
+                observations=[
+                    {
+                        "type": "symptom",
+                        "category": "health",
+                        "key": "skin_itching",
+                        "value": "active",
+                        "certainty": "confirmed",
+                        "time_expression": "now",
+                        "raw_payload": "今天浑身刺挠",
+                    },
+                    {
+                        "type": "symptom",
+                        "category": "health",
+                        "key": "sneezing",
+                        "value": "active",
+                        "certainty": "confirmed",
+                        "time_expression": "now",
+                        "raw_payload": "还打喷嚏",
+                    },
+                ],
+            )
+        )
+        assert r2["host_rejected"] == 0
+        assert store.get_state("u", "health", "skin_itching") is not None
+        assert store.get_state("u", "health", "sneezing") is not None
+
+        # Media-clarity false positive, mismatch, and negation must still be rejected.
+        r_bad = svc.observe(
+            ObserveRequest(
+                subject_id="u",
+                event_id="sym-bad-1",
+                text="这张照片有点不清晰，不过我今天不流鼻涕了",
+                source=Source(type="conversation", platform="telegram"),
+                observed_at=clock(),
+                observations=[
+                    {
+                        "type": "symptom",
+                        "category": "health",
+                        "key": "groggy",
+                        "value": "mild",
+                        "certainty": "confirmed",
+                        "time_expression": "now",
+                        "raw_payload": "这张照片有点不清晰",
+                    },
+                    {
+                        "type": "symptom",
+                        "category": "health",
+                        "key": "runny_nose",
+                        "value": "mild",
+                        "certainty": "confirmed",
+                        "time_expression": "now",
+                        "raw_payload": "不过我今天不流鼻涕了",
+                    },
+                    {
+                        "type": "symptom",
+                        "category": "health",
+                        "key": "diarrhea",
+                        "value": "mild",
+                        "certainty": "confirmed",
+                        "time_expression": "now",
+                        "raw_payload": "这张照片有点不清晰",
+                    },
+                ],
+            )
+        )
+        assert r_bad["host_rejected"] == 3
+    finally:
+        svc.close()
+
+
 @pytest.mark.parametrize(
     "text,bad_key",
     [

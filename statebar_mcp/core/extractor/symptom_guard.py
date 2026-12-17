@@ -62,6 +62,7 @@ _NEGATION_RE = re.compile(
     r"(?:不疼|不痛|没疼|没痛|没有疼|没有痛|不再疼|不再痛|没再疼|没再痛|"
     r"不难受|没难受|没不舒服|并不舒服|不是.*?[疼痛]|并非|"
     r"一点都不|完全不|根本不|没觉得|不觉得|别疼|不要疼|未出现)|"
+    r"(?:不|没|没有|不再|没再)\s*(?:流鼻涕|流涕|打喷嚏|鼻塞|咳嗽|发烧|发热|感冒|头晕|头昏|恶心|拉肚子|腹泻|发痒|刺挠|发冷|耳鸣|心慌|胸闷|气短|反酸|烧心|失眠|起疹)|"
     rf"(?:没|没有|不|并非|并不是|不是)\s*(?:觉得|感觉)?\s*(?:{BODY_ALT})"
 )
 
@@ -105,10 +106,10 @@ SYMPTOM_ACTIVE_RE = re.compile(
 
 # General health symptom lexical evidence for non-lexicon keys (e.g., fever, cough).
 _GENERAL_SYMPTOM_LEXICAL_RE = re.compile(
-    r"发烧|高烧|低烧|烧到|烧得|发热|感冒|着凉|咳嗽|咳得|头晕|晕乎|晕得|眩晕|恶心|想吐|反胃|"
-    r"拉肚子|腹泻|过敏|发炎|上火|难受|不舒服|疼|痛|酸痛|胀痛|发痒|乏力|没劲|虚弱|发冷|鼻塞|流鼻涕|耳鸣|心慌|胸闷|气短|"
-    r"偏头痛|偏头疼|宿醉|失眠|睡不着|好饿|很饿|饿死了|饿了|"
-    r"\b(?:fever|cold|cough|dizzy|dizziness|nausea|diarrhea|allergy|allergic|fatigue|chills|tinnitus|migraine|hangover|insomnia|hungry|pain|ache)\b",
+    r"发烧|高烧|低烧|烧到|烧得|发热|感冒|着凉|受凉|伤风|流感|咳嗽|咳得|头晕|晕乎|晕得|眩晕|恶心|想吐|反胃|"
+    r"拉肚子|腹泻|过敏|发炎|上火|难受|不舒服|疼|痛|酸痛|胀痛|发痒|刺挠|瘙痒|乏力|没劲|虚弱|发冷|鼻塞|流鼻涕|流涕|打喷嚏|喷嚏|耳鸣|心慌|胸闷|气短|"
+    r"偏头痛|偏头疼|宿醉|失眠|睡不着|好饿|很饿|饿死了|饿了|头昏|昏沉|发懵|有点懵|迷糊|不太清醒|有点不清晰|没睡醒|胀气|便秘|反酸|烧心|起疹|"
+    r"\b(?:fever|cold|flu|cough|dizzy|dizziness|nausea|diarrhea|allergy|allergic|fatigue|chills|tinnitus|migraine|hangover|insomnia|hungry|pain|ache|groggy|drowsy|sneez(?:e|ing)|runny|bloat(?:ed|ing)|constipat(?:ed|ion)|reflux|rash)\b",
     re.I,
 )
 
@@ -116,22 +117,33 @@ _GENERAL_SYMPTOM_LEXICAL_RE = re.compile(
 # an unrelated symptom key just because the user said "疼" about another part).
 NON_BODY_SYMPTOM_LEXICON: dict[str, re.Pattern] = {
     "fever": re.compile(r"发烧|高烧|低烧|烧到|烧得|发热|\bfever\b", re.I),
-    "cold": re.compile(r"感冒|着凉|\bcold\b", re.I),
+    "cold": re.compile(r"感冒|着凉|受凉|伤风|流感|\bcold\b|\bflu\b", re.I),
     "cough": re.compile(r"咳嗽|咳得|干咳|咳痰|\bcough(?:ing)?\b", re.I),
-    "dizziness": re.compile(r"头晕|晕乎|晕得|眩晕|眼花|\bdizz(?:y|iness)\b", re.I),
-    "nausea": re.compile(r"恶心|想吐|反胃|作呕|\bnausea(?:ted)?\b", re.I),
+    "dizziness": re.compile(r"头晕|晕乎|晕得|眩晕|眼花|\bdizz(?:y|iness)\b|\bvertigo\b", re.I),
+    "nausea": re.compile(r"恶心|想吐|反胃|作呕|呕吐|\bnausea(?:ted)?\b|\bvomit(?:ing)?\b", re.I),
     "diarrhea": re.compile(r"拉肚子|腹泻|拉稀|\bdiarrhea\b", re.I),
     "allergy": re.compile(r"过敏|起疹|荨麻疹|\ballerg(?:y|ic)\b", re.I),
     "inflammation": re.compile(r"发炎|红肿|化脓|\binflammation\b", re.I),
     "fatigue": re.compile(r"乏力|没劲|虚弱|浑身无力|\bfatigue\b", re.I),
     "chills": re.compile(r"发冷|畏寒|打寒战|\bchills?\b", re.I),
-    "nasal_congestion": re.compile(r"鼻塞|流鼻涕|流涕|打喷嚏|\bnasal\b|\bcongestion\b", re.I),
+    "nasal_congestion": re.compile(r"鼻塞|鼻子不通|流鼻涕|流涕|打喷嚏|\bnasal\b|\bcongestion\b|\bstuffy\b", re.I),
+    "runny_nose": re.compile(r"流鼻涕|流涕|流清涕|淌鼻涕|吸鼻涕|擦鼻涕|\brunny\s+nose\b|\brunny_nose\b|\brhinorrhea\b|\bsniffl(?:e|ing)\b", re.I),
+    "sneezing": re.compile(r"打喷嚏|喷嚏|\bsneez(?:e|ing)\b", re.I),
+    "groggy": re.compile(
+        r"头昏|昏沉|昏昏沉沉|发懵|有点懵|脑子.{0,8}(?:不清晰|不清醒|发懵|昏沉|糊涂|转不动|发木)|"
+        r"不太清醒|有点不清晰|迷糊|迷迷糊糊|晕沉|没睡醒|\bgrogg(?:y|iness)\b|\bbrain\s+fog\b|\bdrows(?:y|iness)\b",
+        re.I,
+    ),
     "tinnitus": re.compile(r"耳鸣|\btinnitus\b", re.I),
     "palpitation": re.compile(r"心慌|心悸|\bpalpitation\b", re.I),
-    "chest_tightness": re.compile(r"胸闷|气短|喘不上气|\bchest\s+tightness\b", re.I),
-    "itch": re.compile(r"发痒|好痒|很痒|瘙痒|\bitch(?:y|ing)?\b", re.I),
+    "chest_tightness": re.compile(r"胸闷|气短|喘不上气|\bchest\s+tightness\b|\bshortness\s+of\s+breath\b", re.I),
+    "itch": re.compile(r"发痒|好痒|很痒|瘙痒|刺挠|\bitch(?:y|ing)?\b", re.I),
+    "rash": re.compile(r"起疹|皮疹|红疹|荨麻疹|长痘|\brash\b|\bhives\b", re.I),
+    "bloating": re.compile(r"胀气|腹胀|肚子胀|\bbloat(?:ed|ing)\b", re.I),
+    "constipation": re.compile(r"便秘|拉不出|\bconstipat(?:ed|ion)\b", re.I),
+    "acid_reflux": re.compile(r"反酸|烧心|胃酸|泛酸|\bacid\s+reflux\b|\bheartburn\b|\breflux\b", re.I),
     "neck_pain": re.compile(r"(?:脖子|颈椎|肩颈).{0,8}(?:疼|痛|酸|僵|不舒服|难受)|\bneck\b", re.I),
-    "shoulder_pain": re.compile(r"(?:肩膀|肩部|肩).{0,8}(?:疼|痛|酸|不舒服|难受)|\bshoulder\b", re.I),
+    "shoulder_pain": re.compile(r"(?:肩膀|肩部|肩).{0,8}(?:疼|痛|酸|僵|不舒服|难受)|\bshoulder\b", re.I),
     "chest_pain": re.compile(r"(?:胸口|胸部|胸).{0,8}(?:疼|痛|不舒服|难受)|\bchest\s+pain\b", re.I),
     "ear_pain": re.compile(r"(?:耳朵|耳).{0,8}(?:疼|痛|不舒服|难受)|\bearache\b|\bear\s+pain\b", re.I),
     "migraine": re.compile(r"偏头痛|偏头疼|\bmigraine\b", re.I),
@@ -140,6 +152,60 @@ NON_BODY_SYMPTOM_LEXICON: dict[str, re.Pattern] = {
     "hunger": re.compile(r"好饿|很饿|饿死了|饿了|\bhung(?:ry|er)\b", re.I),
     "soreness": re.compile(r"酸痛|浑身酸|肌肉酸|\bsore(?:ness)?\b", re.I),
 }
+
+# Common LLM-emitted English symptom key synonyms → canonical lexicon key.
+# Prevents dropping valid Chinese self-reports when a host model emits e.g.
+# "cold_symptoms" instead of "cold" or "skin_itching" instead of "itch".
+SYMPTOM_KEY_ALIASES: dict[str, str] = {
+    "cold_symptoms": "cold",
+    "common_cold": "cold",
+    "flu": "cold",
+    "flu_symptoms": "cold",
+    "high_fever": "fever",
+    "low_fever": "fever",
+    "stuffy_nose": "nasal_congestion",
+    "blocked_nose": "nasal_congestion",
+    "rhinitis": "nasal_congestion",
+    "nasal_drip": "runny_nose",
+    "rhinorrhea": "runny_nose",
+    "sniffling": "runny_nose",
+    "sneeze": "sneezing",
+    "brain_fog": "groggy",
+    "grogginess": "groggy",
+    "drowsy": "groggy",
+    "drowsiness": "groggy",
+    "skin_itching": "itch",
+    "itching": "itch",
+    "itchy": "itch",
+    "pruritus": "itch",
+    "skin_rash": "rash",
+    "hives": "rash",
+    "body_ache": "soreness",
+    "body_aches": "soreness",
+    "muscle_soreness": "soreness",
+    "muscle_ache": "soreness",
+    "shortness_of_breath": "chest_tightness",
+    "dyspnea": "chest_tightness",
+    "coughing": "cough",
+    "dizzy": "dizziness",
+    "vertigo": "dizziness",
+    "nauseated": "nausea",
+    "vomiting": "nausea",
+    "weakness": "fatigue",
+    "heartburn": "acid_reflux",
+    "sore_eyes": "eye_discomfort",
+    "eye_strain": "eye_discomfort",
+    "throat_pain": "sore_throat",
+    "scratchy_throat": "sore_throat",
+    "stomach_ache": "stomach_pain",
+    "stomachache": "stomach_pain",
+    "lower_back_pain": "back_pain",
+    "low_back_pain": "back_pain",
+    "tummy_ache": "abdominal_pain",
+    "belly_ache": "abdominal_pain",
+}
+
+_MEDIA_CLARITY_RE = re.compile(r"图片|照片|截图|画面|视频|声音|录音|屏幕|字迹")
 
 _GENERIC_SYMPTOM_TOKENS = frozenset({
     "pain", "ache", "discomfort", "symptom", "ill", "sick", "issue", "problem", "health", "sore",
@@ -299,7 +365,8 @@ def validate_symptom_admission(
     """
     if not source_text or not source_text.strip():
         return False
-    norm_key = (key or "").strip().lower()
+    raw_key = (key or "").strip().lower()
+    norm_key = SYMPTOM_KEY_ALIASES.get(raw_key, raw_key)
     lexicon_keys = {k for _, k, _ in SYMPTOM_LEXICON}
 
     if is_self:
@@ -323,6 +390,8 @@ def validate_symptom_admission(
 
         if norm_key in NON_BODY_SYMPTOM_LEXICON:
             pat = NON_BODY_SYMPTOM_LEXICON[norm_key]
+            if norm_key == "groggy":
+                return any(pat.search(c) and not _MEDIA_CLARITY_RE.search(c) for c in clauses)
             return any(pat.search(c) for c in clauses)
 
         if not norm_key:
@@ -343,6 +412,8 @@ def validate_symptom_admission(
         )
     if norm_key in NON_BODY_SYMPTOM_LEXICON:
         pat = NON_BODY_SYMPTOM_LEXICON[norm_key]
+        if norm_key == "groggy":
+            return any(pat.search(c) and not _MEDIA_CLARITY_RE.search(c) for c in clauses)
         return any(pat.search(c) for c in clauses)
     if not norm_key:
         return any(_GENERAL_SYMPTOM_LEXICAL_RE.search(c) for c in clauses)
