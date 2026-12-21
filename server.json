@@ -10,6 +10,42 @@
   },
   "packages": [
     {
+      "registryType": "pypi",
+      "registryBaseUrl": "https://pypi.org",
+      "identifier": "statebar-mcp",
+      "version": "0.2.1",
+      "runtimeHint": "uvx",
+      "transport": {
+        "type": "stdio"
+      },
+      "packageArguments": [
+        {
+          "type": "positional",
+          "value": "mcp"
+        }
+      ],
+      "environmentVariables": [
+        {
+          "name": "DSH_USER_STATE_DB",
+          "description": "Path to SQLite state database (default: ~/.statebar-mcp/user_state.db)",
+          "isRequired": false,
+          "isSecret": false
+        },
+        {
+          "name": "STATEBAR_HEALTH_WEBHOOK_URL",
+          "description": "Optional webhook endpoint for forwarding verified health/dose/symptom events",
+          "isRequired": false,
+          "isSecret": false
+        },
+        {
+          "name": "STATEBAR_HEALTH_WEBHOOK_TOKEN",
+          "description": "Optional bearer token for the health webhook endpoint",
+          "isRequired": false,
+          "isSecret": true
+        }
+      ]
+    },
+    {
       "registryType": "oci",
       "identifier": "ghcr.io/jasonatafricanow/statebar-mcp:0.2.1",
       "transport": {

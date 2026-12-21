@@ -1,16 +1,19 @@
 # Statebar MCP
 
-[![PyPI](https://img.shields.io/pypi/v/statebar-mcp?color=3775A9&logo=pypi&logoColor=white)](https://pypi.org/project/statebar-mcp/)
-[![CI](https://github.com/Jasonatafricanow/Statebar-mcp/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/Jasonatafricanow/Statebar-mcp/actions/workflows/ci.yml)
-[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-![Python](https://img.shields.io/badge/python-%E2%89%A53.10-3776AB?logo=python&logoColor=white)
-![Interfaces](https://img.shields.io/badge/interfaces-MCP%20stdio%20%7C%20REST-555)
+[![PyPI](https://img.shields.io/pypi/v/statebar-mcp?style=flat-square&color=3775A9&logo=pypi&logoColor=white)](https://pypi.org/project/statebar-mcp/)
+[![Official MCP Registry](https://img.shields.io/badge/MCP%20Registry-Official-0A66C2?style=flat-square)](https://registry.modelcontextprotocol.io/v0.1/servers/io.github.Jasonatafricanow%2Fstatebar-mcp/versions/latest)
+[![Glama](https://img.shields.io/badge/Glama-Claimed%20%C2%B7%20License%20A-2563EB?style=flat-square)](https://glama.ai/mcp/servers/@Jasonatafricanow/Statebar-mcp)
 [![M8ven Score](https://m8ven.ai/badge/mcp/jasonatafricanow/statebar-mcp)](https://m8ven.ai/mcp/jasonatafricanow/statebar-mcp?s=readme)
-[![Official MCP Registry](https://img.shields.io/badge/MCP%20Registry-Official-0A66C2)](https://registry.modelcontextprotocol.io/v0.1/servers/io.github.Jasonatafricanow%2Fstatebar-mcp/versions/latest)
+[![CI](https://img.shields.io/github/actions/workflow/status/Jasonatafricanow/Statebar-mcp/ci.yml?branch=master&style=flat-square&label=CI)](https://github.com/Jasonatafricanow/Statebar-mcp/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-059669?style=flat-square)](LICENSE)
 
 <!-- mcp-name: io.github.Jasonatafricanow/statebar-mcp -->
 
 **Current-state memory for agents: what the user is doing right now, decided by code, not by the model.**
+
+<p align="center">
+  <img src="docs/images/biological-day-vs-midnight.svg" alt="Naive midnight clock and LLM overwrite vs Statebar MCP sleep-aligned biological day and deterministic reconciler" width="880">
+</p>
 
 - **Models propose, a deterministic reconciler decides.** Extracted observations never write state directly, and assistant-authored text is never evidence of the user's state.
 - **Time the way people live it.** At 1 a.m. "tomorrow" still means the day after the coming sleep; plan windows and snapshot labels follow the user's sleep, not midnight.

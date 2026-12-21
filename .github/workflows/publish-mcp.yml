@@ -1,10 +1,9 @@
-name: Publish to MCP Registry
+name: Publish to MCP Registry (Manual)
 
+# Tag-triggered releases run sequentially through `publish-pypi.yml` so tests pass and
+# PyPI finishes before Official MCP Registry validation. Keep this workflow for manual re-runs.
 on:
   workflow_dispatch:
-  push:
-    tags:
-      - "v*"
 
 jobs:
   publish:
