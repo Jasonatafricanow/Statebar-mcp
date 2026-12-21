@@ -93,8 +93,8 @@ TOOLS: List[Dict[str, Any]] = [
         "inputSchema": {
             "type": "object",
             "properties": {
-                "subject_id": {"type": "string"},
-                "query": {"type": "string", "description": "Current user message for query-aware increment"},
+                "subject_id": {"type": "string", "description": "Stable user identifier whose current state snapshot to build"},
+                "query": {"type": "string", "description": "Optional current user message for query-aware incremental context"},
             },
             "required": ["subject_id"],
         },
@@ -114,13 +114,21 @@ TOOLS: List[Dict[str, Any]] = [
         },
         "inputSchema": {
             "type": "object",
-            "properties": {"subject_id": {"type": "string"}},
+            "properties": {
+                "subject_id": {
+                    "type": "string",
+                    "description": "Stable user identifier whose conversation material buckets to retrieve",
+                }
+            },
             "required": ["subject_id"],
         },
     },
     {
         "name": "user_state.get_state",
-        "description": "Read current (non-terminal) states, optionally filtered by category/key.",
+        "description": (
+            "Inspect active (non-terminal) reconciled user states from SQLite with provenance "
+            "and validity windows, optionally filtered by category and/or key."
+        ),
         "annotations": {
             "readOnlyHint": True,
             "destructiveHint": False,
@@ -130,16 +138,19 @@ TOOLS: List[Dict[str, Any]] = [
         "inputSchema": {
             "type": "object",
             "properties": {
-                "subject_id": {"type": "string"},
-                "category": {"type": "string"},
-                "key": {"type": "string"},
+                "subject_id": {"type": "string", "description": "Stable user identifier whose active states to read"},
+                "category": {"type": "string", "description": "Optional state category filter (e.g. sleep, planning, activity, symptom)"},
+                "key": {"type": "string", "description": "Optional specific state key within the category"},
             },
             "required": ["subject_id"],
         },
     },
     {
         "name": "user_state.health",
-        "description": "Service healthcheck.",
+        "description": (
+            "Verify Statebar MCP liveness and SQLite store readiness, returning service status, "
+            "database connectivity, and runtime version metadata."
+        ),
         "annotations": {
             "readOnlyHint": True,
             "destructiveHint": False,

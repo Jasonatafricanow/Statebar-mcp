@@ -32,3 +32,6 @@ def test_manifest_versions_stay_in_sync() -> None:
     assert oci_pkgs, "server.json must declare an OCI package entry"
     for pkg in oci_pkgs:
         assert pkg["identifier"].endswith(f":{version}"), pkg["identifier"]
+
+    gemini_ext = json.loads((ROOT / "gemini-extension.json").read_text(encoding="utf-8"))
+    assert gemini_ext["version"] == version

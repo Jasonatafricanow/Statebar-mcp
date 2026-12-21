@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "statebar": {
+      "command": "uvx",
+      "args": ["statebar-mcp", "mcp"]
+    }
+  }
+}

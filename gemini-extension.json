@@ -1,0 +1,11 @@
+{
+  "name": "statebar-mcp",
+  "version": "0.2.1",
+  "description": "Local-first current-state MCP for AI agents: deterministic state reconciliation, sleep-aligned biological day (not midnight), zero LLM state corruption.",
+  "mcpServers": {
+    "statebar": {
+      "command": "uvx",
+      "args": ["statebar-mcp", "mcp"]
+    }
+  }
+}

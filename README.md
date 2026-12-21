@@ -1,5 +1,6 @@
 # Statebar MCP
 
+[![PyPI](https://img.shields.io/pypi/v/statebar-mcp?color=3775A9&logo=pypi&logoColor=white)](https://pypi.org/project/statebar-mcp/)
 [![CI](https://github.com/Jasonatafricanow/Statebar-mcp/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/Jasonatafricanow/Statebar-mcp/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 ![Python](https://img.shields.io/badge/python-%E2%89%A53.10-3776AB?logo=python&logoColor=white)
@@ -16,9 +17,22 @@
 - **One store, two transports.** SQLite state with transition history and provenance, served over MCP stdio and REST.
 
 ```bash
-pip install -e ".[dev,mcp]"
-statebar-mcp mcp                                 # MCP stdio
-statebar-mcp serve --host 127.0.0.1 --port 8765  # REST
+uvx statebar-mcp mcp                             # zero-install MCP stdio (stdlib-only, zero runtime deps)
+# or: pip install statebar-mcp
+statebar-mcp serve --host 127.0.0.1 --port 8765  # optional REST interface
+```
+
+Wire directly into **Claude Desktop**, **Cursor**, **Claude Code**, or **Gemini CLI**:
+
+```json
+{
+  "mcpServers": {
+    "statebar": {
+      "command": "uvx",
+      "args": ["statebar-mcp", "mcp"]
+    }
+  }
+}
 ```
 
 ---
@@ -97,11 +111,13 @@ In agent deployments Statebar is not used on its own: it sits behind a host agen
 - without the field, `observe` behaves exactly as before.
 
 ```json
-{"subject_id": "user-001", "event_id": "tg:msg-123", "text": "下午可能去写书法", "observed_at": "…",
- "observations": [{"type": "plan", "category": "planning", "key": "calligraphy", "value": "go practice calligraphy",
+{"subject_id": "user-001", "event_id": "tg:msg-123", "text": "might go play tennis this afternoon", "observed_at": "…",
+ "observations": [{"type": "plan", "category": "planning", "key": "tennis", "value": "go play tennis",
                    "certainty": "tentative", "time_expression": "afternoon", "confidence": 0.9,
-                   "raw_payload": "下午可能去写书法"}]}
+                   "raw_payload": "might go play tennis this afternoon"}]}
 ```
+
+*(Built-in fast extraction and semantic admission rules support both English and Chinese.)*
 
 Intended host flow:
 
@@ -149,8 +165,8 @@ Core operations include:
 Run as MCP:
 
 ```bash
-pip install -e ".[dev,mcp]"
-statebar-mcp mcp
+uvx statebar-mcp mcp
+# or: pip install statebar-mcp && statebar-mcp mcp
 ```
 
 Run as REST:
@@ -226,7 +242,7 @@ the amount of code wrapped around them.
 
 ```bash
 pip install -e ".[dev,mcp]"
-pytest -q  # 374 offline tests
+pytest -q  # 375 offline tests
 ```
 
 Regression coverage includes:
@@ -255,10 +271,17 @@ Statebar is intentionally narrow. It is not a long-term memory database, planner
 
 Its job is to keep a small amount of current state consistent enough for another agent/host to consume.
 
-## Companion Suite (Full-Stack Deployment)
+## Local-First Personal Agent Stack
 
-This repository is part of a modular 7-repository personal agent suite (enabled in the stack via `--profile health`). Each component runs standalone, or together via the public Docker Compose stack in [Agent-WorkBench](https://github.com/Jasonatafricanow/Agent-WorkBench) (`deploy/compose.stack.yaml`):
+Statebar runs standalone or composes with three companion local-first MCP servers (full Docker Compose stack in [Agent-WorkBench](https://github.com/Jasonatafricanow/Agent-WorkBench)):
 
-- **Core stack**: [Agent-WorkBench](https://github.com/Jasonatafricanow/Agent-WorkBench) (task SQL authority, dashboard, outbox dispatcher, companion daemon) · [Mind-Runtime](https://github.com/Jasonatafricanow/Mind-Runtime) (wake intent & proactive ledger) · [MR-Mem](https://github.com/Jasonatafricanow/MR-Mem) (semantic memory & MCP)
-- **Insights profile (`--profile insights`)**: [facetide-mcp](https://github.com/Jasonatafricanow/facetide-mcp) · [Atlas](https://github.com/Jasonatafricanow/Atlas)
-- **Health profile (`--profile health`)**: **[Statebar-mcp](https://github.com/Jasonatafricanow/Statebar-mcp)** · [Nutrition-Tracker-MCP](https://github.com/Jasonatafricanow/Nutrition-Tracker-MCP)
+| Server | Role | Install / Registry |
+| --- | --- | --- |
+| **[Statebar-mcp](https://github.com/Jasonatafricanow/Statebar-mcp)** | Short-lived current state (deterministic reconciler + sleep-aligned biological day) | [PyPI](https://pypi.org/project/statebar-mcp/) · [MCP Registry](https://registry.modelcontextprotocol.io/v0.1/servers/io.github.Jasonatafricanow%2Fstatebar-mcp/versions/latest) |
+| **[MR-Mem](https://github.com/Jasonatafricanow/MR-Mem)** | Long-term source-backed semantic memory | [PyPI](https://pypi.org/project/mr-mem/) · [MCP Registry](https://registry.modelcontextprotocol.io/v0.1/servers/io.github.Jasonatafricanow%2Fmr-mem/versions/latest) |
+| **[Nutrition-Tracker-MCP](https://github.com/Jasonatafricanow/Nutrition-Tracker-MCP)** | Agent-first household SQLite nutrition & health ledger | [GitHub](https://github.com/Jasonatafricanow/Nutrition-Tracker-MCP) · [MCP Registry](https://registry.modelcontextprotocol.io/v0.1/servers/io.github.Jasonatafricanow%2Fnutrition-tracker-mcp/versions/latest) |
+| **[facetide-mcp](https://github.com/Jasonatafricanow/facetide-mcp)** | Evidence-backed periodic reflection (3-tool loop + 4-view workbench) | [PyPI](https://pypi.org/project/facetide-mcp/) · [MCP Registry](https://registry.modelcontextprotocol.io/v0.1/servers/io.github.Jasonatafricanow%2Ffacetide-mcp/versions/latest) |
+
+---
+
+*If sleep-aligned biological days and deterministic state reconciliation saved your agent from hallucinated state, consider giving the repo a ⭐.*
