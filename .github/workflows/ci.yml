@@ -11,6 +11,18 @@ permissions:
   contents: read
 
 jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Install pinned Ruff
+        run: python -m pip install "ruff==0.17.5"
+      - name: Enforce Ruff no-regression baseline
+        run: python scripts/check_ruff_baseline.py
+
   test:
     strategy:
       fail-fast: false
