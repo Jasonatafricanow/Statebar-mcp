@@ -108,6 +108,42 @@ class TestRESTAuth:
         finally:
             srv.shutdown(); srv.server_close(); service.close()
 
+    def test_non_ascii_authorization_header_returns_401_cleanly(self):
+        import socket as socket_mod
+
+        service, srv, port, thread = _make_server(auth_token="sekrit")
+        try:
+            for req_bytes in (
+                (
+                    b"GET /v1/health HTTP/1.1\r\n"
+                    b"Host: 127.0.0.1\r\n"
+                    + "Authorization: Bearer café-令牌\r\n".encode("utf-8")
+                    + b"Connection: close\r\n\r\n"
+                ),
+                (
+                    b"POST /v1/observe HTTP/1.1\r\n"
+                    b"Host: 127.0.0.1\r\n"
+                    b"Content-Type: application/json\r\n"
+                    b"Content-Length: 2\r\n"
+                    + "Authorization: Bearer café\r\n".encode("latin-1")
+                    + b"Connection: close\r\n\r\n{}"
+                ),
+            ):
+                with socket_mod.create_connection(("127.0.0.1", port), timeout=5) as sock:
+                    sock.sendall(req_bytes)
+                    resp = b""
+                    while b"\r\n\r\n" not in resp:
+                        chunk = sock.recv(4096)
+                        if not chunk:
+                            break
+                        resp += chunk
+                status_line = resp.split(b"\r\n", 1)[0]
+                assert b" 401 " in status_line, status_line
+            code, body = _get(port, "/v1/health", token="sekrit")
+            assert code == 200 and body["status"] == "ok"
+        finally:
+            srv.shutdown(); srv.server_close(); service.close()
+
     def test_no_token_localhost_open(self):
         service, srv, port, thread = _make_server(auth_token="")
         try:

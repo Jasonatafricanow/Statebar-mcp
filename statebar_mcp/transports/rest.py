@@ -91,7 +91,10 @@ class _Handler(BaseHTTPRequestHandler):
         scheme, _, provided = header.partition(" ")
         if scheme.lower() != "bearer" or not provided:
             return False
-        return hmac.compare_digest(provided.strip(), self.auth_token)
+        return hmac.compare_digest(
+            provided.strip().encode("utf-8"),
+            self.auth_token.encode("utf-8"),
+        )
 
     def _browser_guard(self) -> Optional[Tuple[int, str]]:
         """Reject requests a web page could have forged.

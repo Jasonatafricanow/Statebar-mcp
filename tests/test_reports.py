@@ -17,7 +17,7 @@ from statebar_mcp.core.service import UserStateService  # noqa: E402
 from statebar_mcp.core.store import SQLiteStore  # noqa: E402
 from test_sleep_episodes import SUBJECT, at, say  # noqa: E402
 
-FAMILY = {"members": [{"subject_id": "kid", "name": "娃", "aliases": ["娃", "小宝"]}]}
+FAMILY = {"members": [{"subject_id": "kid", "name": "小宝", "aliases": ["小宝", "Child"]}]}
 
 
 @pytest.fixture
@@ -34,7 +34,7 @@ def svc():
 def test_a_dose_the_user_named_is_kept_and_sent_with_its_time(svc):
     service, posted = svc
     r = say(service, "d1", "小宝发烧了，八点给她喂了美林5ml", at("2026-11-20T09:10"),
-            [{"type": "dose", "who": "娃", "medication": "美林", "taken_at": at("2026-11-20T08:00").isoformat(), "amount": "5ml"}])
+            [{"type": "dose", "who": "小宝", "medication": "美林", "taken_at": at("2026-11-20T08:00").isoformat(), "amount": "5ml"}])
     assert r["reports_rejected"] == [] and r["reports"][0]["subject_id"] == "kid"
     url, body = posted[-1]
     assert url == "http://health.test/api/dose-webhook"
@@ -87,7 +87,7 @@ def test_a_family_members_symptom_goes_to_their_timeline_not_the_users(svc):
     service, posted = svc
     sym = lambda status: {"type": "symptom", "who": "小宝", "category": "health", "key": "sore_throat",
                           "value": status, "certainty": "confirmed", "time_expression": "now", "raw_payload": ""}
-    # The fast rules alone must not put 小宝's sore throat on the user.
+    # The fast rules alone must not put Child's sore throat on the user.
     out = say(service, "f1", "小宝喉咙疼", at("2026-11-21T09:00"), [sym("pain")])
     say(service, "f2", "小宝喉咙不疼了", at("2026-11-21T20:00"),
         [{**sym("resolved"), "type": "resolve"}])
