@@ -16,8 +16,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 BASELINE_PATH = ROOT / "scripts" / "ruff-baseline.json"
 TARGETS = ("statebar_mcp", "tests")
-# statebar_mcp/core/synonyms.py|F821 (1 pre-existing) is capped in ruff-baseline.json; new F821 still fails.
-FORBIDDEN_CODES: frozenset[str] = frozenset()
+FORBIDDEN_CODES: frozenset[str] = frozenset({"F821"})
 
 
 def _run_ruff() -> list[dict[str, object]]:

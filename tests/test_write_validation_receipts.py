@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import sys
 import threading
+import typing
 import urllib.error
 import urllib.request
 from datetime import datetime, timedelta, timezone
@@ -22,6 +23,7 @@ from statebar_mcp.core.health_sync import HealthSync  # noqa: E402
 from statebar_mcp.core.models import ObserveRequest, Source  # noqa: E402
 from statebar_mcp.core.service import UserStateService  # noqa: E402
 from statebar_mcp.core.store import SQLiteStore  # noqa: E402
+from statebar_mcp.core.synonyms import parse_alias_groups  # noqa: E402
 from statebar_mcp.transports.contract import Contract, ContractError  # noqa: E402
 from statebar_mcp.transports.rest import create_server  # noqa: E402
 
@@ -199,6 +201,12 @@ def test_operator_env_alias_groups_extend_synonyms(svc, monkeypatch):
     )
     assert r["receipt"]["outcome"] == "accepted"
     assert len(r["reports"]) == 2
+
+
+def test_parse_alias_groups_type_hints_resolve():
+    hints = typing.get_type_hints(parse_alias_groups)
+    assert hints["raw"] is typing.Any
+    assert parse_alias_groups([["美林", "布洛芬"]]) == [("美林", "布洛芬")]
 
 
 # ---------------------------------------------------------------------------

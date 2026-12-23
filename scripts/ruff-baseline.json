@@ -95,8 +95,6 @@
     "statebar_mcp/core/store.py|UP045": 14,
     "statebar_mcp/core/synonyms.py|C901": 3,
     "statebar_mcp/core/synonyms.py|E501": 4,
-    "statebar_mcp/core/synonyms.py|F401": 2,
-    "statebar_mcp/core/synonyms.py|F821": 1,
     "statebar_mcp/core/synonyms.py|UP006": 22,
     "statebar_mcp/core/synonyms.py|UP035": 4,
     "statebar_mcp/core/synonyms.py|UP045": 3,
