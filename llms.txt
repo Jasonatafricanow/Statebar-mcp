@@ -1,33 +1,60 @@
 # Statebar MCP
 
-> Local-first, zero-dependency current-state memory layer for AI agents (MCP stdio + REST): models propose observations, deterministic code reconciles state in SQLite with anti-self-pollution rules and sleep-aware semantic time.
+> Local-first, zero-dependency current-state memory layer (`v0.2.1`) for AI agents over MCP stdio and REST: models propose observations, deterministic Python code reconciles SQLite state with anti-self-pollution admission gates and sleep-aligned biological days.
 
-## Core Design
+In the `Jasonatafricanow` 5-layer local-first personal AI stack (`L0`–`L4`), Statebar MCP is the **L2 Short-Lived Current-State Authority Kernel** (pairing with `MR-Mem` for long-term memory). It runs completely standalone with zero third-party runtime dependencies or composes into [Agent-WorkBench](https://github.com/Jasonatafricanow/Agent-WorkBench), `Mind-Runtime`, `facetide-mcp`, and `miband-mcp` via MCP stdio, REST, or `POST /v1/signals`.
+**Non-Goals**: Not a long-term conversation archive (`MR-Mem`), not a calendar/planner, not a medical advisor, and not an embedded second-LLM runtime (host-extracted observations avoid double inference while keeping write authority in Python).
 
-- **Deterministic reconciliation**: Extracted observations never overwrite canonical state directly; assistant-authored text is never admitted as evidence of user state.
-- **Sleep-aware time**: At 1 a.m., "tomorrow" still means after the next sleep cycle; plan windows and snapshot labels follow biological days rather than midnight.
-- **Zero runtime dependencies**: Pure Python stdlib + SQLite with transition history and provenance, serving both MCP stdio (`statebar-mcp` / `statebar-mcp mcp`) and REST (`statebar-mcp serve`).
+## Core Capabilities & Contract Surface
 
-## MCP Tools
+- **Deterministic reconciliation & anti-self-pollution**: Only `statebar_mcp/core/reconciler.py` mutates canonical state. Every observation—including host-supplied `observations=[...]`—is validated against the caller's original user `text`, never model `raw_payload` or assistant text; older observations never roll newer state backward (semantic `last_observed_at` guard).
+- **Sleep-aligned biological day (`core/lifecycle.py`)**: A user's day ends at sleep, not midnight; at 1:15 AM, `"tomorrow afternoon"` resolves to after the upcoming sleep cycle, and live user interaction deterministically invalidates stale `sleeping` state without inventing wake times.
+- **Zero-dependency core & security boundary**: Pure Python 3.10+ stdlib + SQLite WAL (`dependencies = []` in `pyproject.toml`). REST stays loopback-only without a token (rejecting `Origin`, foreign `Host` with `403`, and non-`application/json` POSTs with `415`); token checks use UTF-8 constant-time `hmac.compare_digest`. Optional health webhook forwarding (`STATEBAR_HEALTH_WEBHOOK_URL` + `STATEBAR_HEALTH_WEBHOOK_TOKEN`, off by default, never caller-controlled) enforces `validate_webhook_url()` loopback/LAN/container-network allowlisting unless `STATEBAR_HEALTH_WEBHOOK_ALLOW_REMOTE=1` with `https://`, blocks HTTP 3xx redirects, and sends only validated structured sleep/dose/symptom/workout summaries.
+- **MCP tools (`statebar_mcp/transports/contract.py`, shared SSOT with REST)**:
+  - `user_state.observe`: Idempotent observation ingestion (keyed by `event_id`; host-extracted items reconcile as `<event_id>#host`), bilingual EN/ZH fast rules, key-exact strict admission for symptoms/emotions/activities.
+  - `user_state.snapshot`: Compact bounded current-state snapshot (BASE + query-aware increment, ~100–300 tokens).
+  - `user_state.context_candidates`: Bucketed active conversation candidates (`recent`, `unresolved`, `followup`, `planned`, `interesting`).
+  - `user_state.get_state`: Read current non-terminal states filtered by category or key.
+  - `user_state.health`: Read-only service healthcheck.
+  - Internal `Contract.call` dispatch also supports `user_state.sleep` and `user_state.observations`.
+- **REST & CLI surface**: `GET /v1/{health,snapshot,context-candidates,state,observations,sleep,sleep/audit}`, `POST /v1/{observe,signals,sleep/import,sleep/supersede,sleep/restore}`; CLI `statebar-mcp mcp | serve | health | prune | purge` (`purge` is dry-run by default).
+- **Registry & Trust**: PyPI [`statebar-mcp`](https://pypi.org/project/statebar-mcp/) · Official MCP Registry `io.github.Jasonatafricanow/statebar-mcp` (`ghcr.io/jasonatafricanow/statebar-mcp:0.2.1`) · [M8ven](https://m8ven.ai/mcp/jasonatafricanow/statebar-mcp) · [Glama](https://glama.ai/mcp/servers/@Jasonatafricanow/Statebar-mcp).
 
-- `user_state.observe`: Record a user message as an idempotent state observation with fast deterministic rules and optional background extraction.
-- `user_state.snapshot`: Build a compact current user-state snapshot (BASE + query-aware increment, 100–300 tokens).
-- `user_state.context_candidates`: Return bucketed conversation material (`recent`, `unresolved`, `followup`, `planned`, `interesting`).
-- `user_state.get_state`: Read current non-terminal states filtered by category or key.
-- `user_state.health`: Read-only service healthcheck.
-- `POST /v1/signals` (REST): Idempotent structured probe/bus signal ingestion (keeps Statebar standalone while letting external buses feed live presence/activity).
-- Maintenance CLI: `statebar-mcp prune` (TTL/retention cleanup) and `statebar-mcp purge` (remove dev/test records, dry-run by default).
+## Reading Guide (Start Here by Question)
 
-## Quickstart & Registry
+- **Authority Order**: `statebar_mcp/` source code → `tests/` & `pyproject.toml` → `ARCHITECTURE.md` & `AGENTS.md` → `docs/TECHNICAL_GUIDE.md` & `SECURITY.md` → `docs/history/DEV_LOG.md`.
+- Want the 1-page module dependency map, MCP/REST endpoints, and past bugs? → Read [ARCHITECTURE.md](https://github.com/Jasonatafricanow/Statebar-mcp/blob/master/ARCHITECTURE.md).
+- Want strict coding invariants, loopback CSRF/DNS-rebinding rules, and Ruff ratchets? → Read [AGENTS.md](https://github.com/Jasonatafricanow/Statebar-mcp/blob/master/AGENTS.md).
+- Want the host-extracted observations protocol, sleep-aligned day rules, `/v1/signals`, and Docker/webhook setup? → Read [docs/TECHNICAL_GUIDE.md](https://github.com/Jasonatafricanow/Statebar-mcp/blob/master/docs/TECHNICAL_GUIDE.md).
+- Want exact tool schemas and REST/MCP parity? → Inspect [statebar_mcp/transports/contract.py](https://github.com/Jasonatafricanow/Statebar-mcp/blob/master/statebar_mcp/transports/contract.py) and [statebar_mcp/core/reconciler.py](https://github.com/Jasonatafricanow/Statebar-mcp/blob/master/statebar_mcp/core/reconciler.py).
+- Want the threat model and non-loopback auth policy? → Read [SECURITY.md](https://github.com/Jasonatafricanow/Statebar-mcp/blob/master/SECURITY.md).
+- **Do-Not-Confuse / Trap Warnings**:
+  - **`docs/history/DEV_LOG.md` is historical only**: It preserves early V1/V2 planning chronology and dated labels; do **not** treat it as current architecture authority.
+  - **`ontology.py` naming**: `statebar_mcp/core/ontology.py` holds compact state relations and lifecycle rules—not a general semantic ontology framework.
+  - **Evidence vs mention**: Discussing sleep or symptoms in passing must never mutate state; `interaction` evidence is system-issued and cannot be spoofed by callers.
 
-- Install: `pip install statebar-mcp` (or `pip install git+https://github.com/Jasonatafricanow/Statebar-mcp.git`)
-- Run stdio MCP: `statebar-mcp` (defaults to stdio MCP) or `statebar-mcp mcp`
-- Run REST API: `statebar-mcp serve --host 127.0.0.1 --port 8765`
-- Official MCP Registry ID: `io.github.Jasonatafricanow/statebar-mcp`
-- M8ven Trust Index: https://m8ven.ai/mcp/jasonatafricanow/statebar-mcp
-- Glama Listing: https://glama.ai/mcp/servers/@Jasonatafricanow/Statebar-mcp
+## Quickstart & Verification
+
+- Zero-install MCP stdio: `uvx statebar-mcp mcp` (or `pip install statebar-mcp && statebar-mcp mcp`)
+- Loopback REST server: `statebar-mcp serve --host 127.0.0.1 --port 8765`
+- Maintenance CLI: `statebar-mcp health`, `statebar-mcp prune`, `statebar-mcp purge`
+- Offline verification (`379` pytest tests + Ruff no-regression baseline):
+  ```bash
+  pip install -e ".[dev,mcp]"
+  python scripts/check_ruff_baseline.py
+  python -m pytest -q
+  ```
 
 ## Documentation
 
 - [README](https://github.com/Jasonatafricanow/Statebar-mcp/blob/master/README.md)
 - [One-Page Architecture Map](https://github.com/Jasonatafricanow/Statebar-mcp/blob/master/ARCHITECTURE.md)
+- [Agent & Contributor Rules (AGENTS.md)](https://github.com/Jasonatafricanow/Statebar-mcp/blob/master/AGENTS.md)
+- [Technical Guide (Host-Extracted Protocol, REST/CLI, Docker & Webhooks)](https://github.com/Jasonatafricanow/Statebar-mcp/blob/master/docs/TECHNICAL_GUIDE.md)
+- [Security Policy](https://github.com/Jasonatafricanow/Statebar-mcp/blob/master/SECURITY.md)
+- [Shared MCP/REST Contract SSOT (`contract.py`)](https://github.com/Jasonatafricanow/Statebar-mcp/blob/master/statebar_mcp/transports/contract.py)
+
+## Optional
+
+- [Historical Development Log (`docs/history/DEV_LOG.md` — archive only)](https://github.com/Jasonatafricanow/Statebar-mcp/blob/master/docs/history/DEV_LOG.md)
+- [Portfolio Master Guide (Jasonatafricanow)](https://github.com/Jasonatafricanow/Jasonatafricanow/blob/main/llms.txt)

@@ -1,5 +1,7 @@
 # Statebar MCP
 
+[LLM Guide](llms.txt)
+
 [![PyPI](https://img.shields.io/pypi/v/statebar-mcp?style=flat-square&color=3775A9&logo=pypi&logoColor=white)](https://pypi.org/project/statebar-mcp/)
 [![Official MCP Registry](https://img.shields.io/badge/MCP%20Registry-Official-0A66C2?style=flat-square)](https://registry.modelcontextprotocol.io/v0.1/servers/io.github.Jasonatafricanow%2Fstatebar-mcp/versions/latest)
 [![Glama](https://img.shields.io/badge/Glama-Claimed%20%C2%B7%20License%20A-2563EB?style=flat-square)](https://glama.ai/mcp/servers/@Jasonatafricanow/Statebar-mcp)
@@ -32,7 +34,7 @@ Agents that manage short-lived user state inside prompts or long-term vector mem
 | **Talking *about* sleep marks you `sleeping`** | **Source & semantic admission.** Every candidate is checked against the user's original words; assistant text is never accepted as user-state evidence. |
 | **Late or out-of-order events corrupt live state** | **Deterministic reconciler + idempotency.** Older observations never roll newer state backward; live user interaction invalidates stale `sleeping` states without inventing wake times. |
 | **Second LLM extraction doubles cost & latency** | **Host-extracted observations (`observe(..., observations=[...])`).** The host LLM emits structured proposals alongside its reply (zero extra inference), while Statebar retains full validation authority. |
-| **Heavy dependency stack just for status tracking** | **Zero runtime dependencies (stdlib + SQLite)** with dual MCP stdio and REST (`POST /v1/signals`) transports and `378` offline tests. |
+| **Heavy dependency stack just for status tracking** | **Zero runtime dependencies (stdlib + SQLite)** with dual MCP stdio and REST (`POST /v1/signals`) transports and `379` offline tests. |
 
 ---
 
@@ -93,8 +95,19 @@ The fix was not just another regex exception. Sleep/wake, symptom, emotion, and 
 
 ```bash
 pip install -e ".[dev,mcp]"
-pytest -q  # 378 offline tests
+pytest -q  # 379 offline tests
 ```
+
+---
+
+## Security & Outbound Webhook Boundary
+
+Static MCP analyzers (such as MCP Observatory) may flag the combination of `user_state.observe` (untrusted conversation input) and optional `STATEBAR_HEALTH_WEBHOOK_URL` forwarding as a potential outbound data flow. Statebar enforces strict fail-closed boundaries around this path:
+
+- **Disabled by default**: Zero outbound HTTP traffic leaves the process unless the operator explicitly sets **both** `STATEBAR_HEALTH_WEBHOOK_URL` and `STATEBAR_HEALTH_WEBHOOK_TOKEN`.
+- **Operator-configured target only**: No MCP tool parameter can supply, override, or influence the destination URL.
+- **Local / LAN / container allowlist by default**: `validate_webhook_url()` accepts only `http(s)` targets on loopback (`127.0.0.1` / `localhost` / `::1`), RFC1918 LAN, `.local`, `host.docker.internal`, or single-label container service names (e.g. `http://nutrition-mcp:3456/api/health-webhook`). Public or remote hosts are refused unless the operator explicitly sets `STATEBAR_HEALTH_WEBHOOK_ALLOW_REMOTE=1` **and** uses `https://`.
+- **No redirects & structured health totals only**: HTTP 3xx redirects are blocked (`allow_redirects=False`) so Bearer tokens cannot leak, and only deterministic validated sleep/dose/symptom/workout summaries are forwarded — never raw conversation transcripts or assistant text. See [SECURITY.md](SECURITY.md) for the full threat model.
 
 ---
 

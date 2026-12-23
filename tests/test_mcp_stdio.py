@@ -260,7 +260,7 @@ class TestMCPOfficialSDKInterop:
                             "observed_at": now,
                         },
                     )
-                    assert result.is_error is False
+                    assert getattr(result, "isError", getattr(result, "is_error", None)) is False
                     snap = await session.call_tool(
                         "user_state.snapshot", {"subject_id": "sdk-001"}
                     )

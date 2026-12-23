@@ -21,20 +21,54 @@ import json
 import logging
 import os
 import urllib.error
+import urllib.parse
 import urllib.request
 from typing import Any, Callable, Dict, Optional
 
-from ..net import build_url_opener
+from ..net import build_url_opener, is_internal_bypass_host
 
 logger = logging.getLogger(__name__)
 
 MAX_ATTEMPTS = 10
+_TRUE_VALUES = {"1", "true", "yes", "on"}
+
+
+def _allow_remote_webhook() -> bool:
+    return os.environ.get("STATEBAR_HEALTH_WEBHOOK_ALLOW_REMOTE", "").strip().lower() in _TRUE_VALUES
+
+
+def validate_webhook_url(url: str, *, allow_remote: bool | None = None) -> str:
+    """Validate outbound webhook URL at the network boundary (fail-closed against SSRF).
+
+    Allows loopback, RFC1918 LAN, ``.local``, ``host.docker.internal``, and
+    single-label container service hosts over ``http://`` or ``https://``.
+    Non-internal/public targets are rejected unless ``STATEBAR_HEALTH_WEBHOOK_ALLOW_REMOTE=1``
+    is explicitly set by the operator, in which case ``https://`` is mandatory.
+    """
+    cleaned = (url or "").strip()
+    parsed = urllib.parse.urlparse(cleaned)
+    scheme = (parsed.scheme or "").lower()
+    if scheme not in ("http", "https") or not parsed.hostname:
+        raise ValueError(f"invalid health webhook URL (must be http(s) with host): {url!r}")
+    if not is_internal_bypass_host(parsed.hostname):
+        remote_ok = _allow_remote_webhook() if allow_remote is None else allow_remote
+        if not remote_ok:
+            raise ValueError(
+                f"refusing outbound health webhook to non-local host {parsed.hostname!r}; "
+                "set STATEBAR_HEALTH_WEBHOOK_ALLOW_REMOTE=1 with an https:// URL to opt in"
+            )
+        if scheme != "https":
+            raise ValueError(
+                f"remote health webhook host {parsed.hostname!r} requires https:// (got {scheme}://)"
+            )
+    return cleaned
 
 
 def _post_json(url: str, token: str, body: Dict[str, Any], timeout: float = 3.0) -> Dict[str, Any]:
-    req = urllib.request.Request(url, data=json.dumps(body).encode(), method="POST",
+    validated_url = validate_webhook_url(url)
+    req = urllib.request.Request(validated_url, data=json.dumps(body).encode(), method="POST",
                                  headers={"Content-Type": "application/json", "Authorization": f"Bearer {token}"})
-    opener = build_url_opener(url, allow_redirects=False)
+    opener = build_url_opener(validated_url, allow_redirects=False)
     try:
         with opener.open(req, timeout=timeout) as resp:
             return json.loads(resp.read() or b"{}")

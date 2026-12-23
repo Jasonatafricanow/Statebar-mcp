@@ -37,9 +37,10 @@ below are the design contract; please report any violation.
    (including `/v1/health` and `POST /v1/signals`) requires `Authorization: Bearer <token>`
    (constant-time compare). Request bodies are capped (default 64 KiB).
 3. **No telemetry**: nothing is ever sent anywhere except the operator's
-   explicitly configured LLM endpoint (opt-in via `DSH_USER_STATE_LLM_ENABLED`);
-   even then only the extractor prompt + the single user message are sent —
-   never assistant messages, identifiers, history, or database contents.
+   explicitly configured LLM endpoint (opt-in via `DSH_USER_STATE_LLM_ENABLED`;
+   only the extractor prompt + the single user message are sent — never
+   assistant messages, identifiers, history, or database contents) or the
+   optional local health webhook described in item 6.
 4. **LLM cannot write state**: model output passes a deterministic validator
    before reconciliation; provenance is caller-owned; assistant-only content
    can never create canonical state (anti-self-pollution, S1).
@@ -48,6 +49,18 @@ below are the design contract; please report any violation.
    ordering by semantic `observed_at` (delayed messages cannot roll back
    newer state); recoverable event status (pending → sync_committed →
    complete/failed, failed events resume on re-observe).
+6. **Fail-closed outbound health webhook (`STATEBAR_HEALTH_WEBHOOK_URL`)**:
+   disabled by default unless the operator configures **both**
+   `STATEBAR_HEALTH_WEBHOOK_URL` and `STATEBAR_HEALTH_WEBHOOK_TOKEN`. No MCP
+   tool argument can specify or override the destination URL. At the network
+   boundary (`statebar_mcp/core/health_sync.py:validate_webhook_url`), only
+   `http(s)` URLs pointing to loopback, RFC1918 LAN, `.local`,
+   `host.docker.internal`, or single-label container service hosts are
+   permitted by default; remote/public hosts are rejected unless the operator
+   explicitly opts in via `STATEBAR_HEALTH_WEBHOOK_ALLOW_REMOTE=1` with
+   `https://`. HTTP 3xx redirects are blocked (`allow_redirects=False`) so
+   Bearer tokens cannot leak, and only deterministic validated sleep, dose,
+   symptom, and workout summaries are forwarded — never raw chat history.
 
 Out of scope (not guarantees): confidentiality against a malicious local
 user with OS-level access to the database file (encrypt at rest yourself),
