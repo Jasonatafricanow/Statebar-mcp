@@ -6,6 +6,7 @@ increase fails CI with a non-zero exit code.
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 import subprocess
@@ -21,19 +22,37 @@ FORBIDDEN_CODES: frozenset[str] = frozenset({"F821"})
 
 def _run_ruff() -> list[dict[str, object]]:
     ruff = os.environ.get("RUFF_BIN")
-    cmd = [ruff] if ruff else [sys.executable, "-m", "ruff"]
-    proc = subprocess.run(
-        [*cmd, "check", *TARGETS, "--no-cache", "--output-format=json"],
-        cwd=ROOT,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        check=False,
-    )
-    if proc.returncode not in {0, 1}:
-        sys.stderr.write(proc.stdout + proc.stderr)
-        raise SystemExit(proc.returncode)
-    return json.loads(proc.stdout or "[]")
+    if ruff:
+        cmd = [ruff]
+    else:
+        if importlib.util.find_spec("ruff") is None:
+            sys.stderr.write(f"ruff is not installed in {sys.executable}; install ruff or set RUFF_BIN.\n")
+            raise SystemExit(2)
+        cmd = [sys.executable, "-m", "ruff"]
+    try:
+        proc = subprocess.run(
+            [*cmd, "check", *TARGETS, "--no-cache", "--output-format=json"],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=False,
+        )
+    except OSError as exc:
+        sys.stderr.write(f"Failed to execute ruff ({cmd[0]}): {exc}\n")
+        raise SystemExit(2) from exc
+    if proc.returncode not in {0, 1} or not proc.stdout.strip():
+        sys.stderr.write(proc.stdout + proc.stderr or "ruff produced empty JSON output.\n")
+        raise SystemExit(proc.returncode if proc.returncode not in {0, 1} else 2)
+    try:
+        parsed = json.loads(proc.stdout)
+    except json.JSONDecodeError as exc:
+        sys.stderr.write(f"{proc.stdout}{proc.stderr}\nInvalid ruff JSON output: {exc}\n")
+        raise SystemExit(2) from exc
+    if not isinstance(parsed, list):
+        sys.stderr.write("Unexpected ruff JSON payload (expected a list).\n")
+        raise SystemExit(2)
+    return parsed
 
 
 def _key(item: dict[str, object]) -> str:
