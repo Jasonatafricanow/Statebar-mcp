@@ -12,11 +12,11 @@ sys.path.insert(0, str(ROOT))
 
 from statebar_mcp.core import lifecycle  # noqa: E402
 from statebar_mcp.core.extractor.persistent import PersistentExtractor  # noqa: E402
-from statebar_mcp.core.models import ObserveRequest, Source  # noqa: E402
+from statebar_mcp.core.models import ObserveRequest, Source, statebar_tz  # noqa: E402
 from statebar_mcp.core.service import UserStateService  # noqa: E402
 from statebar_mcp.core.store import SQLiteStore  # noqa: E402
 
-LOCAL_TZ = datetime.now().astimezone().tzinfo
+LOCAL_TZ = statebar_tz()
 
 
 def at(day, hour, minute=0):

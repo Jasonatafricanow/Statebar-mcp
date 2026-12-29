@@ -104,7 +104,7 @@ class TestMCPStdioRaw:
             init = rpc_call(p, "initialize", {"protocolVersion": "2024-11-05"})
             assert init["result"]["serverInfo"]["name"] == "statebar-mcp"
             listed = rpc_call(p, "tools/list")
-            assert len(listed["result"]["tools"]) == 5
+            assert len(listed["result"]["tools"]) == 7
         finally:
             p.stdin.close()
             try:
@@ -125,6 +125,8 @@ class TestMCPStdioRaw:
             "user_state.snapshot",
             "user_state.context_candidates",
             "user_state.get_state",
+            "user_state.observations",
+            "user_state.sleep",
             "user_state.health",
         ]
         for tool in tools:

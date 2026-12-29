@@ -17,7 +17,9 @@ COPY statebar_mcp ./statebar_mcp
 
 RUN pip install --no-cache-dir .
 
-ENV DSH_USER_STATE_DB=/var/lib/statebar/user_state.db \
+ENV TZ=Asia/Shanghai \
+    STATEBAR_TIMEZONE=Asia/Shanghai \
+    DSH_USER_STATE_DB=/var/lib/statebar/user_state.db \
     DSH_USER_STATE_SERVE_HOST=0.0.0.0 \
     DSH_USER_STATE_SERVE_PORT=8765
 

@@ -44,13 +44,20 @@ def main(argv=None) -> int:
     p_purge.add_argument("--apply", action="store_true", help="actually delete matched records (without --apply, runs as dry-run)")
     p_purge.set_defaults(func=_cmd_purge)
 
+    p_flush = sub.add_parser("flush", help="flush pending sleep_sync and life_reports outboxes")
+    p_flush.add_argument("--subject", default="", help="optional subject_id filter for dead-row reset")
+    p_flush.add_argument("--retry-dead", action="store_true", help="reset dead-letter rows and retry")
+    p_flush.add_argument("--sleep-limit", type=int, default=50, help="max sleep_sync rows (default 50)")
+    p_flush.add_argument("--report-limit", type=int, default=100, help="max life_reports rows (default 100)")
+    p_flush.set_defaults(func=_cmd_flush)
+
     args = parser.parse_args(argv)
     if args.command is None:
         return _cmd_mcp(args)
     return args.func(args)
 
 
-def _build_service(db_override=None):
+def _build_service(db_override=None, *, auto_flush_on_start: bool = True):
     import os
 
     if db_override:
@@ -62,7 +69,11 @@ def _build_service(db_override=None):
     cfg = load_config()
     store = SQLiteStore(str(cfg.db_path))
     extractor = build_persistent_extractor(cfg)
-    service = UserStateService(store, persistent_extractor=extractor)
+    service = UserStateService(
+        store,
+        persistent_extractor=extractor,
+        auto_flush_on_start=auto_flush_on_start,
+    )
     return service, cfg
 
 
@@ -119,7 +130,7 @@ def _cmd_serve(args) -> int:
 def _cmd_health(args) -> int:
     import json
 
-    service, cfg = _build_service(args.db)
+    service, cfg = _build_service(args.db, auto_flush_on_start=False)
     try:
         print(json.dumps(service.healthcheck(), ensure_ascii=False, indent=2))
     finally:
@@ -130,7 +141,7 @@ def _cmd_health(args) -> int:
 def _cmd_prune(args) -> int:
     import json
 
-    service, _cfg = _build_service(args.db)
+    service, _cfg = _build_service(args.db, auto_flush_on_start=False)
     try:
         result = service.prune_expired(
             state_retention_days=args.state_days,
@@ -146,7 +157,7 @@ def _cmd_purge(args) -> int:
     import json
     from .core.models import parse_dt
 
-    service, _cfg = _build_service(args.db)
+    service, _cfg = _build_service(args.db, auto_flush_on_start=False)
     try:
         before_dt = parse_dt(args.before) if args.before else None
         result = service.purge(
@@ -157,6 +168,26 @@ def _cmd_purge(args) -> int:
             include_sleep_and_reports=bool(args.include_sleep_and_reports),
             reset_all=bool(args.reset_all),
             dry_run=not bool(args.apply),
+        )
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+    except ValueError as exc:
+        print(json.dumps({"error": str(exc)}, ensure_ascii=False), file=sys.stderr)
+        return 2
+    finally:
+        service.close()
+    return 0
+
+
+def _cmd_flush(args) -> int:
+    import json
+
+    service, _cfg = _build_service(args.db, auto_flush_on_start=False)
+    try:
+        result = service.flush_health_sync(
+            sleep_limit=args.sleep_limit,
+            report_limit=args.report_limit,
+            retry_dead=bool(args.retry_dead),
+            subject_id=str(args.subject or "").strip(),
         )
         print(json.dumps(result, ensure_ascii=False, indent=2))
     except ValueError as exc:

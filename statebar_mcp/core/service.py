@@ -28,10 +28,12 @@ from __future__ import annotations
 
 import logging
 import hashlib
+import os
 import queue
 import re
+import sqlite3
 import threading
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
 from .extractor.fast_overlay import SYMPTOM_LEXICON, FastOverlayExtractor
@@ -54,6 +56,7 @@ from .models import (
     StateStatus,
     TimeExpr,
     parse_dt,
+    statebar_tz,
     utc_now,
 )
 from .reconciler import Reconciler
@@ -66,6 +69,7 @@ from .. import __version__
 
 _SENTINEL = object()
 _WORKER_JOIN_TIMEOUT_S = 5.0
+DEFAULT_AUTO_FLUSH_INTERVAL_S = 60.0
 
 VALID_PROBE_KINDS = frozenset({
     "workbench_human",
@@ -99,6 +103,8 @@ class UserStateService:
         now_fn=utc_now,
         health_sync: Optional[HealthSync] = None,
         family_members: Optional[list] = None,
+        auto_flush_interval_s: float | None = None,
+        auto_flush_on_start: bool = True,
     ):
         self.store = store
         self.health_sync = health_sync or HealthSync.from_env()
@@ -118,8 +124,25 @@ class UserStateService:
         # Events whose async extraction is queued or in-flight right now.
         self._in_flight: set = set()
         self._in_flight_lock = threading.Lock()
+        self._sync_lock = threading.Lock()
         self._symptoms_queued = False
+        self._last_sync_flush_at: datetime | None = None
+        self._auto_flush_interval_s = self._resolve_flush_interval(auto_flush_interval_s)
         self._last_prune_at: Optional[datetime] = None
+        if auto_flush_on_start:
+            self._maybe_auto_flush_health_sync(startup=True)
+
+    @staticmethod
+    def _resolve_flush_interval(override: float | None) -> float:
+        if override is not None:
+            return max(0.0, float(override))
+        raw = os.environ.get("STATEBAR_HEALTH_FLUSH_INTERVAL_S", "").strip()
+        if raw:
+            try:
+                return max(0.0, float(raw))
+            except ValueError:
+                return DEFAULT_AUTO_FLUSH_INTERVAL_S
+        return DEFAULT_AUTO_FLUSH_INTERVAL_S
 
     # ------------------------------------------------------------------ observe
 
@@ -179,7 +202,8 @@ class UserStateService:
             sync_applied = self._reconcile_all(subject_id, unreconciled, replay_keys)
             self.store.mark_observations_reconciled(subject_id, event_id, unreconciled)
             self.store.set_event_status(subject_id, event_id, "sync_committed")
-        self._flush_symptoms()
+        if not self._flush_symptoms():
+            self._maybe_auto_flush_health_sync()
 
         result = {
             "status": "accepted" if not resuming else "resumed",
@@ -472,16 +496,25 @@ class UserStateService:
         rejected_items.extend(reports_rej_records)
         rejected_items.sort(key=lambda r: r["index"])
 
+        flushed_immediate = False
         if any(self.health_sync.wants(k["subject_id"]) for k in sleep_kept):
+            flushed_immediate = True
+            with self._sync_lock:
+                self._last_sync_flush_at = self._now_fn()
             try:
                 self.health_sync.flush(self.store)
             except Exception:  # delivery is best-effort; rows stay queued
                 logger.exception("health sync flush failed")
         if any(self.health_sync.wants(k["subject_id"]) for k in reports_kept) or self._take_symptoms_flag():
+            flushed_immediate = True
+            with self._sync_lock:
+                self._last_sync_flush_at = self._now_fn()
             try:
                 self.health_sync.flush_reports(self.store)
             except Exception:
                 logger.exception("report sync flush failed")
+        if not flushed_immediate:
+            self._maybe_auto_flush_health_sync()
 
         total_accepted = (
             len(observations)
@@ -907,19 +940,74 @@ class UserStateService:
                                 {"symptom": label, "key": state.key, "status": state.status},
                                 obs.raw_payload or "", obs.source.message_id)
         if self.store.insert_report(report):
-            self._symptoms_queued = True
+            with self._sync_lock:
+                self._symptoms_queued = True
 
     def _take_symptoms_flag(self) -> bool:
-        queued, self._symptoms_queued = self._symptoms_queued, False
-        return queued
+        with self._sync_lock:
+            queued = self._symptoms_queued
+            self._symptoms_queued = False
+            return queued
 
-    def _flush_symptoms(self) -> None:
+    def _flush_symptoms(self) -> bool:
         if not self._take_symptoms_flag():
-            return
+            return False
+        with self._sync_lock:
+            self._last_sync_flush_at = self._now_fn()
         try:
             self.health_sync.flush_reports(self.store)
         except Exception:  # best-effort; rows stay pending for the next flush
             logger.exception("symptom sync flush failed")
+        return True
+
+    def _maybe_auto_flush_health_sync(self, *, startup: bool = False) -> None:
+        if not self.health_sync.configured:
+            return
+        targets = self.health_sync.targets()
+        if not hasattr(self.store, "has_pending_health_sync") or not self.store.has_pending_health_sync(targets):
+            return
+        now = self._now_fn()
+        with self._sync_lock:
+            if (
+                not startup
+                and self._last_sync_flush_at is not None
+                and (now - self._last_sync_flush_at) < timedelta(seconds=self._auto_flush_interval_s)
+            ):
+                return
+            self._last_sync_flush_at = now
+            self._symptoms_queued = False
+        try:
+            self.health_sync.flush(self.store)
+            self.health_sync.flush_reports(self.store)
+        except (OSError, RuntimeError, ValueError, sqlite3.Error):
+            logger.warning("throttled health sync auto-flush failed", exc_info=True)
+
+    def flush_health_sync(
+        self,
+        *,
+        sleep_limit: int = 50,
+        report_limit: int = 100,
+        retry_dead: bool = False,
+        subject_id: str = "",
+    ) -> dict[str, Any]:
+        """Explicit dual-outbox flush for CLI and REST recovery."""
+        targets = [subject_id] if subject_id else self.health_sync.targets()
+        reset: dict[str, int] | None = None
+        if retry_dead and hasattr(self.store, "reset_dead_sync"):
+            reset = self.store.reset_dead_sync(targets)
+        with self._sync_lock:
+            self._last_sync_flush_at = self._now_fn()
+            self._symptoms_queued = False
+        sleep_res = self.health_sync.flush(self.store, limit=max(1, int(sleep_limit)))
+        reports_res = self.health_sync.flush_reports(self.store, limit=max(1, int(report_limit)))
+        out: dict[str, Any] = {
+            "configured": self.health_sync.configured,
+            "sleep": sleep_res,
+            "reports": reports_res,
+        }
+        if reset is not None:
+            out["reset_dead"] = reset
+        return out
 
     def reconcile(self, observation: Observation) -> List[State]:
         """Exposed for transports that already carry validated Observations.
@@ -1231,9 +1319,11 @@ class UserStateService:
         if since:
             since = since.strip()
             if len(since) == 10 and since[4] == "-" and since[7] == "-":
-                # Local YYYY-MM-DD day start in Beijing (+08:00) converted to UTC
+                # Local YYYY-MM-DD day start in configured STATEBAR_TIMEZONE converted to UTC
                 try:
-                    local_start = sleep_episodes.parse_dt(f"{since}T00:00:00+08:00")
+                    local_start = datetime.fromisoformat(f"{since}T00:00:00").replace(
+                        tzinfo=statebar_tz()
+                    ).astimezone(timezone.utc)
                     since_iso = local_start.isoformat()
                 except ValueError:
                     since_iso = since

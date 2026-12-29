@@ -24,9 +24,9 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
-from .models import dt_to_iso, parse_dt
+from .models import dt_to_iso, parse_dt, statebar_tz
 
-LOCAL_TZ = timezone(timedelta(hours=8))  # Asia/Shanghai, no DST
+LOCAL_TZ = timezone(timedelta(hours=8))  # legacy constant; runtime uses statebar_tz()
 
 STATED = "stated"
 INFERRED = "inferred"
@@ -150,7 +150,7 @@ def item_claims_screenshot(raw: Any) -> bool:
 
 
 def _local(dt: datetime) -> datetime:
-    return dt.astimezone(LOCAL_TZ)
+    return dt.astimezone(statebar_tz())
 
 
 def _clock_stated(dt: datetime, text: str) -> bool:
@@ -307,8 +307,11 @@ def validate_episode_detailed(
     else:
         duration = None
 
+    tz_off = _local(observed_at).utcoffset()
+    off_min = int(tz_off.total_seconds() // 60) if tz_off is not None else 480
     ep = SleepEpisode(subject_id=subject_id, event_id=event_id, index=index, wake_date="",
-                      observed_at=observed_at, source_text=text, source_message_id=message_id)
+                      observed_at=observed_at, source_text=text, source_message_id=message_id,
+                      offset_min=off_min)
 
     # Stated parts must be literally in the user's words; screenshot values require
     # caller-verified screenshot provenance (and match OCR text if supplied).
@@ -439,7 +442,8 @@ def daily_payload(subject_id: str, wake_date: str, episodes: List[SleepEpisode])
     known = day
     total = sum(e.minutes for e in known)
     ends = [e.end_at for e in known if e.end_at]
-    noon = datetime.fromisoformat(wake_date + "T12:00:00").replace(tzinfo=LOCAL_TZ)
+    tz = statebar_tz()
+    noon = datetime.fromisoformat(wake_date + "T12:00:00").replace(tzinfo=tz)
     measured = max(ends) if ends else noon
     if _local(measured).date().isoformat() != wake_date:  # e.g. a Maputo-clock wake late at night
         measured = noon

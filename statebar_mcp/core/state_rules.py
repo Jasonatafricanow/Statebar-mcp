@@ -79,7 +79,13 @@ PLAN_LIFECYCLE = (
     StateStatus.COMPLETED, StateStatus.CANCELLED, StateStatus.EXPIRED,
     StateStatus.SUPERSEDED,  # reschedule: the old window episode is superseded
 )
-SYMPTOM_LIFECYCLE = (StateStatus.ACTIVE, StateStatus.IMPROVING, StateStatus.RESOLVED)
+SYMPTOM_LIFECYCLE = (
+    StateStatus.ACTIVE,
+    StateStatus.IMPROVING,
+    StateStatus.RESOLVED,
+    StateStatus.SUPERSEDED,
+    StateStatus.EXPIRED,
+)
 ACTIVITY_LIFECYCLE = (
     StateStatus.ACTIVE,
     StateStatus.COMPLETED,

@@ -36,8 +36,11 @@ from .models import (
 
 logger = logging.getLogger(__name__)
 
+MAX_SYNC_ATTEMPTS = 10
+
 _SCHEMA = """
 PRAGMA journal_mode=WAL;
+PRAGMA busy_timeout=5000;
 
 CREATE TABLE IF NOT EXISTS ingested_events (
     subject_id  TEXT NOT NULL,
@@ -218,7 +221,7 @@ class SQLiteStore:
             Path(self.db_path).parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
         self._tx_depth = 0
-        self._conn = sqlite3.connect(self.db_path, check_same_thread=False)
+        self._conn = sqlite3.connect(self.db_path, timeout=5.0, check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
         with self._lock:
             self._conn.executescript(_SCHEMA)
@@ -284,6 +287,14 @@ class SQLiteStore:
                 )
             except (ValueError, sqlite3.Error):
                 continue
+        self._conn.execute(
+            "UPDATE sleep_sync SET status='dead' WHERE status NOT IN ('sent', 'dead') AND attempts >= ?",
+            (MAX_SYNC_ATTEMPTS,),
+        )
+        self._conn.execute(
+            "UPDATE life_reports SET sync_status='dead' WHERE sync_status='pending' AND attempts >= ?",
+            (MAX_SYNC_ATTEMPTS,),
+        )
 
     # -- transactions -----------------------------------------------------------
 
@@ -846,24 +857,63 @@ class SQLiteStore:
             self._commit_if_needed()
             return cur.rowcount == 1
 
-    def get_reports(self, subject_id: str = "", kind: str = "", pending_only: bool = False, limit: int = 100) -> List[Dict[str, Any]]:
+    def get_reports(
+        self,
+        subject_id: str = "",
+        kind: str = "",
+        pending_only: bool = False,
+        limit: int = 100,
+        max_attempts: int = MAX_SYNC_ATTEMPTS,
+    ) -> List[Dict[str, Any]]:
         sql, args = "SELECT * FROM life_reports WHERE 1=1", []
         if subject_id:
             sql += " AND subject_id=?"; args.append(subject_id)
         if kind:
             sql += " AND kind=?"; args.append(kind)
         if pending_only:
-            sql += " AND sync_status='pending'"
-        sql += " ORDER BY at DESC LIMIT ?"; args.append(limit)
+            sql += " AND sync_status='pending' AND attempts < ?"
+            args.append(max_attempts)
+            sql += " ORDER BY at ASC, created_at ASC LIMIT ?"
+        else:
+            sql += " ORDER BY at DESC LIMIT ?"
+        args.append(limit)
         with self._lock:
             rows = self._conn.execute(sql, args).fetchall()
         return [dict(r, payload=json.loads(r["payload_json"])) for r in rows]
 
-    def mark_report_sync(self, report_id: str, ok: bool, error: str = "") -> None:
+    def mark_report_sync(
+        self,
+        report_id: str,
+        ok: bool,
+        error: str = "",
+        max_attempts: int = MAX_SYNC_ATTEMPTS,
+    ) -> None:
+        now = _iso(utc_now())
+        with self._lock:
+            if ok:
+                self._conn.execute(
+                    "UPDATE life_reports SET sync_status='sent', attempts=attempts+1, "
+                    "last_error='', updated_at=? WHERE report_id=?",
+                    (now, report_id),
+                )
+            else:
+                self._conn.execute(
+                    "UPDATE life_reports SET attempts=attempts+1, "
+                    "sync_status=CASE WHEN attempts+1 >= ? THEN 'dead' ELSE 'pending' END, "
+                    "last_error=?, updated_at=? WHERE report_id=?",
+                    (max_attempts, error[:300], now, report_id),
+                )
+            self._commit_if_needed()
+
+    def mark_report_dead(self, report_id: str, error: str = "") -> None:
+        err = error[:300]
         with self._lock:
             self._conn.execute(
-                "UPDATE life_reports SET sync_status=?, attempts=attempts+1, last_error=?, updated_at=? WHERE report_id=?",
-                ("sent" if ok else "pending", error[:300], _iso(utc_now()), report_id))
+                "UPDATE life_reports SET sync_status='dead', "
+                "last_error=CASE WHEN ? != '' THEN ? ELSE last_error END, "
+                "updated_at=? WHERE report_id=?",
+                (err, err, _iso(utc_now()), report_id),
+            )
             self._commit_if_needed()
 
     def queue_sleep_sync(self, subject_id: str, wake_date: str, payload: Dict[str, Any]) -> bool:
@@ -882,24 +932,122 @@ class SQLiteStore:
             self._commit_if_needed()
             return True
 
-    def get_sleep_sync(self, subject_id: str = "", pending_only: bool = False, limit: int = 50) -> List[Dict[str, Any]]:
+    def get_sleep_sync(
+        self,
+        subject_id: str = "",
+        pending_only: bool = False,
+        limit: int = 50,
+        max_attempts: int = MAX_SYNC_ATTEMPTS,
+    ) -> List[Dict[str, Any]]:
         sql, args = "SELECT * FROM sleep_sync WHERE 1=1", []
         if subject_id:
             sql += " AND subject_id=?"
             args.append(subject_id)
         if pending_only:
-            sql += " AND status!='sent'"
+            sql += " AND status NOT IN ('sent', 'dead') AND attempts < ?"
+            args.append(max_attempts)
         with self._lock:
-            rows = self._conn.execute(sql + " ORDER BY wake_date LIMIT ?", args + [limit]).fetchall()
+            rows = self._conn.execute(sql + " ORDER BY wake_date ASC LIMIT ?", args + [limit]).fetchall()
         return [{**dict(r), "payload": json.loads(r["payload_json"])} for r in rows]
 
-    def mark_sleep_sync(self, subject_id: str, wake_date: str, payload_json: str, ok: bool, error: str = "") -> None:
+    def mark_sleep_sync(
+        self,
+        subject_id: str,
+        wake_date: str,
+        payload_json: str,
+        ok: bool,
+        error: str = "",
+        max_attempts: int = MAX_SYNC_ATTEMPTS,
+    ) -> None:
+        now = _iso(utc_now())
+        with self._lock:
+            if ok:
+                self._conn.execute(
+                    "UPDATE sleep_sync SET status='sent', attempts=attempts+1, "
+                    "last_error='', updated_at=? WHERE subject_id=? AND wake_date=? AND payload_json=?",
+                    (now, subject_id, wake_date, payload_json),
+                )
+            else:
+                self._conn.execute(
+                    "UPDATE sleep_sync SET attempts=attempts+1, "
+                    "status=CASE WHEN attempts+1 >= ? THEN 'dead' ELSE 'failed' END, "
+                    "last_error=?, updated_at=? WHERE subject_id=? AND wake_date=? AND payload_json=?",
+                    (max_attempts, error[:300], now, subject_id, wake_date, payload_json),
+                )
+            self._commit_if_needed()
+
+    def mark_sleep_sync_dead(
+        self,
+        subject_id: str,
+        wake_date: str,
+        payload_json: str,
+        error: str = "",
+    ) -> None:
+        err = error[:300]
         with self._lock:
             self._conn.execute(
-                "UPDATE sleep_sync SET status=?, attempts=attempts+1, last_error=?, updated_at=? "
-                "WHERE subject_id=? AND wake_date=? AND payload_json=?",
-                ("sent" if ok else "failed", error[:300], _iso(utc_now()), subject_id, wake_date, payload_json))
+                "UPDATE sleep_sync SET status='dead', "
+                "last_error=CASE WHEN ? != '' THEN ? ELSE last_error END, "
+                "updated_at=? WHERE subject_id=? AND wake_date=? AND payload_json=?",
+                (err, err, _iso(utc_now()), subject_id, wake_date, payload_json),
+            )
             self._commit_if_needed()
+
+    def has_pending_health_sync(
+        self,
+        subjects: list[str] | tuple[str, ...],
+        max_attempts: int = MAX_SYNC_ATTEMPTS,
+    ) -> bool:
+        clean = [s for s in subjects if s]
+        if not clean:
+            return False
+        marks = ",".join("?" for _ in clean)
+        with self._lock:
+            s_hit = self._conn.execute(
+                f"SELECT 1 FROM sleep_sync WHERE subject_id IN ({marks}) "
+                "AND status NOT IN ('sent', 'dead') AND attempts < ? LIMIT 1",
+                (*clean, max_attempts),
+            ).fetchone()
+            if s_hit is not None:
+                return True
+            r_hit = self._conn.execute(
+                f"SELECT 1 FROM life_reports WHERE subject_id IN ({marks}) "
+                "AND sync_status='pending' AND attempts < ? LIMIT 1",
+                (*clean, max_attempts),
+            ).fetchone()
+            return r_hit is not None
+
+    def reset_dead_sync(
+        self,
+        subjects: list[str] | tuple[str, ...] | None = None,
+    ) -> dict[str, int]:
+        clean = [s for s in (subjects or ()) if s]
+        now = _iso(utc_now())
+        with self._lock:
+            if clean:
+                marks = ",".join("?" for _ in clean)
+                s_cur = self._conn.execute(
+                    f"UPDATE sleep_sync SET status='pending', attempts=0, updated_at=? "
+                    f"WHERE status='dead' AND subject_id IN ({marks})",
+                    (now, *clean),
+                )
+                r_cur = self._conn.execute(
+                    f"UPDATE life_reports SET sync_status='pending', attempts=0, updated_at=? "
+                    f"WHERE sync_status='dead' AND subject_id IN ({marks})",
+                    (now, *clean),
+                )
+            else:
+                s_cur = self._conn.execute(
+                    "UPDATE sleep_sync SET status='pending', attempts=0, updated_at=? WHERE status='dead'",
+                    (now,),
+                )
+                r_cur = self._conn.execute(
+                    "UPDATE life_reports SET sync_status='pending', attempts=0, updated_at=? "
+                    "WHERE sync_status='dead'",
+                    (now,),
+                )
+            self._commit_if_needed()
+        return {"sleep_sync": int(s_cur.rowcount), "life_reports": int(r_cur.rowcount)}
 
     # -- retention pruning & purge (Phase 1) ------------------------------------
 
@@ -994,6 +1142,46 @@ class SQLiteStore:
             "observations": pruned_observations,
             "ingested_events": pruned_events,
         }
+
+    def _match_purge_sleep_sync(
+        self,
+        subject_id: str | None,
+        before_iso: str | None,
+        event_prefix: str | None,
+        matched_ep_rows: list[sqlite3.Row],
+    ) -> set[tuple[str, str]]:
+        sync_pairs: set[tuple[str, str]] = set()
+        matched_ep_set = {r["episode_id"] for r in matched_ep_rows}
+        touched_days = {(r["subject_id"], r["wake_date"]) for r in matched_ep_rows}
+        for subj, wdate in touched_days:
+            has_row = self._conn.execute(
+                "SELECT 1 FROM sleep_sync WHERE subject_id=? AND wake_date=?",
+                (subj, wdate),
+            ).fetchone()
+            if has_row is None:
+                continue
+            all_eps = self._conn.execute(
+                "SELECT episode_id FROM sleep_episodes WHERE subject_id=? AND wake_date=?",
+                (subj, wdate),
+            ).fetchall()
+            if all(r["episode_id"] in matched_ep_set for r in all_eps):
+                sync_pairs.add((subj, wdate))
+        if not event_prefix:
+            ss_w: list[str] = []
+            ss_p: list[Any] = []
+            if subject_id:
+                ss_w.append("subject_id=?")
+                ss_p.append(subject_id)
+            if before_iso:
+                ss_w.append("updated_at<?")
+                ss_p.append(before_iso)
+            if ss_w:
+                for r in self._conn.execute(
+                    "SELECT subject_id, wake_date FROM sleep_sync WHERE " + " AND ".join(ss_w),
+                    tuple(ss_p),
+                ).fetchall():
+                    sync_pairs.add((r["subject_id"], r["wake_date"]))
+        return sync_pairs
 
     def purge(
         self,
@@ -1134,9 +1322,10 @@ class SQLiteStore:
                     ).fetchall():
                         matched_state_ids.add(r["state_id"])
 
-            # Optional sleep_episodes / life_reports cleanup.
+            # Optional sleep_episodes / life_reports / sleep_sync cleanup.
             matched_ep_ids: List[str] = []
             matched_rep_ids: List[str] = []
+            matched_sync_pairs: set[tuple[str, str]] = set()
             if include_sleep_and_reports and not source_platform:
                 ep_w: List[str] = []
                 ep_p: List[Any] = []
@@ -1150,13 +1339,12 @@ class SQLiteStore:
                     ep_w.append("event_id LIKE ?")
                     ep_p.append(f"{event_prefix}%")
                 if ep_w:
-                    matched_ep_ids = [
-                        r["episode_id"]
-                        for r in self._conn.execute(
-                            "SELECT episode_id FROM sleep_episodes WHERE " + " AND ".join(ep_w),
-                            tuple(ep_p),
-                        ).fetchall()
-                    ]
+                    matched_ep_rows = self._conn.execute(
+                        "SELECT episode_id, subject_id, wake_date FROM sleep_episodes WHERE "
+                        + " AND ".join(ep_w),
+                        tuple(ep_p),
+                    ).fetchall()
+                    matched_ep_ids = [r["episode_id"] for r in matched_ep_rows]
                     rep_w = [w.replace("observed_at", "at") for w in ep_w]
                     matched_rep_ids = [
                         r["report_id"]
@@ -1165,6 +1353,9 @@ class SQLiteStore:
                             tuple(ep_p),
                         ).fetchall()
                     ]
+                    matched_sync_pairs = self._match_purge_sleep_sync(
+                        subject_id, before_iso, event_prefix, matched_ep_rows
+                    )
 
             tr_count = 0
             if matched_state_ids:
@@ -1183,6 +1374,7 @@ class SQLiteStore:
             if include_sleep_and_reports:
                 counts["sleep_episodes"] = len(matched_ep_ids)
                 counts["life_reports"] = len(matched_rep_ids)
+                counts["sleep_sync"] = len(matched_sync_pairs)
 
             if not dry_run:
                 if matched_state_ids:
@@ -1222,6 +1414,11 @@ class SQLiteStore:
                     self._conn.execute(
                         f"DELETE FROM life_reports WHERE report_id IN ({marks})",
                         tuple(matched_rep_ids),
+                    )
+                if matched_sync_pairs:
+                    self._conn.executemany(
+                        "DELETE FROM sleep_sync WHERE subject_id=? AND wake_date=?",
+                        sorted(matched_sync_pairs),
                     )
                 self._commit_if_needed()
 

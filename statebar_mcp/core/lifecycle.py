@@ -8,10 +8,10 @@
 
 from __future__ import annotations
 
-from datetime import datetime, time, timedelta, timezone
+from datetime import datetime, time, timedelta, timezone, tzinfo
 from typing import List, Tuple
 
-from .models import State, StateStatus, StateTransition, TimeExpr
+from .models import State, StateStatus, StateTransition, TimeExpr, statebar_tz
 
 AFTERNOON = (time(13, 0), time(17, 0))
 MORNING = (time(5, 0), time(12, 0))
@@ -87,7 +87,7 @@ def subjective_date(at: datetime, activity_times: List[datetime], states: List[S
     long silence between interactions that ends in the morning. Past midnight
     without sleeping, this is still the previous date. Falls back to the
     calendar date when there is no evidence in the lookback window."""
-    tz = tz or at.astimezone().tzinfo
+    tz = tz or statebar_tz()
     horizon = at - timedelta(hours=SUBJECTIVE_LOOKBACK_HOURS)
     ends: List[datetime] = []
     sleeps = sorted(s.valid_from for s in states if s.category == "sleep" and s.key == "sleeping")
@@ -114,13 +114,13 @@ def subjective_date(at: datetime, activity_times: List[datetime], states: List[S
     return max(day, calendar - timedelta(days=1))
 
 
-def _local_tz(now: datetime) -> timezone:
-    return now.astimezone().tzinfo or timezone.utc
+def _local_tz(_now: datetime | None = None) -> tzinfo:
+    return statebar_tz()
 
 
 def _day_bounds(anchor: datetime) -> Tuple[datetime, datetime]:
-    """Start and end of the LOCAL calendar day containing ``anchor``."""
-    local = anchor.astimezone()
+    """Start and end of the configured LOCAL calendar day containing ``anchor``."""
+    local = anchor.astimezone(statebar_tz())
     start = local.replace(hour=0, minute=0, second=0, microsecond=0)
     end = start + timedelta(days=1) - timedelta(microseconds=1)
     return start.astimezone(timezone.utc), end.astimezone(timezone.utc)

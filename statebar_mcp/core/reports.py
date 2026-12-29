@@ -25,8 +25,8 @@ from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from typing import Any, Dict, Optional, Tuple
 
+from .models import statebar_tz
 from .sleep_episodes import (
-    LOCAL_TZ,
     SCREENSHOT,
     _NUM,
     _clock_stated,
@@ -189,7 +189,7 @@ def validate_detailed(
         else:
             return _rej("unmentioned_activity", "activity", f"activity {activity!r} is not in the user's words")
 
-        local = observed_at.astimezone(LOCAL_TZ).date()
+        local = observed_at.astimezone(statebar_tz()).date()
         day = local
         if raw.get("date"):
             try:

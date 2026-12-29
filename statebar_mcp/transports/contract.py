@@ -146,6 +146,57 @@ TOOLS: List[Dict[str, Any]] = [
         },
     },
     {
+        "name": "user_state.observations",
+        "description": (
+            "Query persisted fine-grained state observations (activities, emotions, symptoms, etc.) "
+            "with source text, transition history, structured details, and per-day summary."
+        ),
+        "annotations": {
+            "readOnlyHint": True,
+            "destructiveHint": False,
+            "idempotentHint": True,
+            "openWorldHint": False,
+        },
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "subject_id": {
+                    "type": "string",
+                    "description": "Stable user identifier whose fine observations to query",
+                },
+                "since": {"type": "string", "description": "Optional YYYY-MM-DD or ISO8601 lower bound"},
+                "category": {
+                    "type": "string",
+                    "description": "Optional category filter (defaults to activity + emotion)",
+                },
+                "key": {"type": "string", "description": "Optional state key filter"},
+                "limit": {"type": "integer", "description": "Maximum records to return (1..500, default 200)"},
+            },
+            "required": ["subject_id"],
+        },
+    },
+    {
+        "name": "user_state.sleep",
+        "description": (
+            "Read reported sleep episodes (active and superseded), daily sleep minutes by wake date, "
+            "and health-webhook outbox delivery status."
+        ),
+        "annotations": {
+            "readOnlyHint": True,
+            "destructiveHint": False,
+            "idempotentHint": True,
+            "openWorldHint": False,
+        },
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "subject_id": {"type": "string", "description": "Stable user identifier whose sleep ledger to read"},
+                "since": {"type": "string", "description": "Optional YYYY-MM-DD wake_date lower bound"},
+            },
+            "required": ["subject_id"],
+        },
+    },
+    {
         "name": "user_state.health",
         "description": (
             "Verify Statebar MCP liveness and SQLite store readiness, returning service status, "
@@ -278,6 +329,26 @@ class Contract:
 
     def health(self, args: Dict[str, Any] = None) -> Dict[str, Any]:
         return self.service.healthcheck()
+
+    def flush(self, args: dict[str, Any] | None = None) -> dict[str, Any]:
+        payload = args or {}
+        if not isinstance(payload, dict):
+            raise ContractError("flush body must be a JSON object")
+        try:
+            sleep_limit = int(payload.get("sleep_limit", 50))
+            report_limit = int(payload.get("report_limit", 100))
+        except (TypeError, ValueError) as exc:
+            raise ContractError("sleep_limit and report_limit must be integers") from exc
+        if sleep_limit < 1 or report_limit < 1:
+            raise ContractError("sleep_limit and report_limit must be >= 1")
+        retry_dead = bool(payload.get("retry_dead", False))
+        subject_id = str(payload.get("subject_id") or "").strip()
+        return self.service.flush_health_sync(
+            sleep_limit=sleep_limit,
+            report_limit=report_limit,
+            retry_dead=retry_dead,
+            subject_id=subject_id,
+        )
 
     # -- generic dispatch --------------------------------------------------------
 

@@ -12,7 +12,7 @@ from datetime import datetime, timedelta
 from typing import Dict, List
 
 from .lifecycle import SUBJECTIVE_LOOKBACK_HOURS, lazy_expire, subjective_date
-from .models import Certainty, Snapshot, SnapshotItem, State, StateStatus
+from .models import Certainty, Snapshot, SnapshotItem, State, StateStatus, statebar_tz
 from .store import SQLiteStore
 
 BASE_CAP = 8
@@ -147,7 +147,7 @@ _EXPLICIT_SNAPSHOT_CERTAINTIES = frozenset({
 
 
 def _hhmm(dt: datetime) -> str:
-    local = dt.astimezone()
+    local = dt.astimezone(statebar_tz())
     return f"{local.hour:02d}:{local.minute:02d}"
 
 
@@ -163,7 +163,7 @@ def _window_note(state: State, today) -> str:
     """
     if state.valid_until is None:
         return ""
-    local = state.valid_until.astimezone()
+    local = state.valid_until.astimezone(statebar_tz())
     days_ahead = (local.date() - today).days
     if days_ahead < 0:
         return ""
@@ -243,7 +243,7 @@ class SnapshotBuilder:
                 query_items.append(self._render(state, today, subjective))
 
         items = base_items + query_items
-        calendar = now.astimezone().date()
+        calendar = now.astimezone(statebar_tz()).date()
         day_line = f"- user's day: {today.isoformat()}"
         if today != calendar:
             day_line += f" (calendar already {calendar.isoformat()}; not slept yet, still the same day for the user)"

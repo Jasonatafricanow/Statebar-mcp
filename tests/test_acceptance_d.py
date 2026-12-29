@@ -33,12 +33,13 @@ from statebar_mcp.core.models import (  # noqa: E402
     Source,
     SourceType,
     StateStatus,
+    statebar_tz,
 )
 from statebar_mcp.core.service import UserStateService  # noqa: E402
 from statebar_mcp.core.store import SQLiteStore  # noqa: E402
 from statebar_mcp.transports.rest import create_server  # noqa: E402
 
-LOCAL_TZ = datetime.now().astimezone().tzinfo
+LOCAL_TZ = statebar_tz()
 
 
 def local_dt(y, mo, d, h, mi, s=0):

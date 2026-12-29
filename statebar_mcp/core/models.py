@@ -7,10 +7,12 @@ plain dataclasses; no transport code imports core internals.
 
 from __future__ import annotations
 
+import os
 import uuid
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone, tzinfo
 from typing import Any, Dict, List, Optional
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 # ---------------------------------------------------------------------------
 # Enumerations (kept as plain strings so the package stays dependency-free)
@@ -102,6 +104,28 @@ class TimeExpr:
     UNSPECIFIED = "unspecified"
 
     ALL = {MORNING, AFTERNOON, EVENING, TONIGHT, NOW, TODAY, TOMORROW, UNSPECIFIED}
+
+
+DEFAULT_TIMEZONE = "Asia/Shanghai"
+_FIXED_TZ_FALLBACKS: dict[str, timezone] = {
+    "Asia/Shanghai": timezone(timedelta(hours=8), name="Asia/Shanghai"),
+    "Asia/Chongqing": timezone(timedelta(hours=8), name="Asia/Chongqing"),
+    "Asia/Hong_Kong": timezone(timedelta(hours=8), name="Asia/Hong_Kong"),
+    "Asia/Taipei": timezone(timedelta(hours=8), name="Asia/Taipei"),
+    "UTC": timezone.utc,
+    "Etc/UTC": timezone.utc,
+}
+
+
+def statebar_tz(name: str | None = None) -> tzinfo:
+    """Configured Statebar timezone (STATEBAR_TIMEZONE, default Asia/Shanghai)."""
+    raw = (name or os.environ.get("STATEBAR_TIMEZONE") or DEFAULT_TIMEZONE).strip() or DEFAULT_TIMEZONE
+    try:
+        return ZoneInfo(raw)
+    except ZoneInfoNotFoundError:
+        if raw in _FIXED_TZ_FALLBACKS:
+            return _FIXED_TZ_FALLBACKS[raw]
+        raise ValueError(f"unknown STATEBAR_TIMEZONE: {raw!r}") from None
 
 
 def utc_now() -> datetime:

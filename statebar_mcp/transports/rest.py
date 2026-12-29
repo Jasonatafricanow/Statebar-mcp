@@ -274,6 +274,9 @@ class _Handler(BaseHTTPRequestHandler):
             elif path == "/v1/sleep/restore":
                 body = self._read_json_body()
                 self._send_json(200, self.contract.sleep_restore(body))
+            elif path in ("/v1/flush", "/v1/health-sync/flush"):
+                body = self._read_json_body()
+                self._send_json(200, self.contract.flush(body))
             else:
                 self._send_json(404, {"error": f"not found: {path}"})
         except _BodyRejected:

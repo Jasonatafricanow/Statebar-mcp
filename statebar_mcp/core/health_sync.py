@@ -26,10 +26,11 @@ import urllib.request
 from typing import Any, Callable, Dict, Optional
 
 from ..net import build_url_opener, is_internal_bypass_host
+from .store import MAX_SYNC_ATTEMPTS
 
 logger = logging.getLogger(__name__)
 
-MAX_ATTEMPTS = 10
+MAX_ATTEMPTS = MAX_SYNC_ATTEMPTS
 _TRUE_VALUES = {"1", "true", "yes", "on"}
 
 
@@ -95,11 +96,16 @@ class HealthSync:
     def configured(self) -> bool:
         return bool(self.url and self.token)
 
+    def targets(self) -> list[str]:
+        return [s for s in dict.fromkeys([self.subject_id, *self.members]) if s]
+
     def wants(self, subject_id: str) -> bool:
         return subject_id == self.subject_id or subject_id in self.members
 
     def member_of(self, subject_id: str) -> str:
-        return self.member_id if subject_id == self.subject_id else self.members.get(subject_id, "")
+        if subject_id == self.subject_id and self.member_id:
+            return self.member_id
+        return self.members.get(subject_id, "")
 
     def report_url(self, kind: str) -> str:
         """Doses, workouts and symptoms go to the plugin's sibling endpoints of the health webhook."""
@@ -107,13 +113,15 @@ class HealthSync:
         return f"{base}/{kind if kind in ('dose', 'symptom') else 'workout'}-webhook"
 
     def flush_reports(self, store, limit: int = 20) -> Dict[str, Any]:
-        """Deliver pending dose/workout/symptom reports (best-effort; failures stay pending)."""
+        """Deliver pending dose/workout/symptom reports (best-effort; failures stay pending until dead)."""
         if not self.configured:
             return {"configured": False}
         sent = failed = 0
-        rows = [r for s in [self.subject_id, *self.members] for r in store.get_reports(s, pending_only=True, limit=limit)]
+        rows = [r for s in self.targets() for r in store.get_reports(s, pending_only=True, limit=limit)]
         for row in rows:
             if row["attempts"] >= MAX_ATTEMPTS:
+                if hasattr(store, "mark_report_dead"):
+                    store.mark_report_dead(row["report_id"])
                 continue
             p = row["payload"]
             body = {"sourceEventId": "statebar:" + row["report_id"], "source": "statebar"}
@@ -139,14 +147,16 @@ class HealthSync:
         return {"configured": True, "sent": sent, "failed": failed}
 
     def flush(self, store, limit: int = 10) -> Dict[str, Any]:
-        """Deliver queued days (best-effort; failures stay queued for the next flush)."""
+        """Deliver queued days (best-effort; failures stay queued until dead)."""
         if not self.configured:
             return {"configured": False}
         sent = failed = 0
-        rows = [r for s in [self.subject_id, *self.members]
+        rows = [r for s in self.targets()
                 for r in store.get_sleep_sync(s, pending_only=True, limit=limit)]
         for row in rows:
             if row["attempts"] >= MAX_ATTEMPTS:
+                if hasattr(store, "mark_sleep_sync_dead"):
+                    store.mark_sleep_sync_dead(row["subject_id"], row["wake_date"], row["payload_json"])
                 continue
             body = dict(row["payload"], source="statebar")
             member = self.member_of(row["subject_id"])
